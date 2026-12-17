@@ -114,6 +114,9 @@ public class KernelTaskSchedulerReconciler implements TaskSchedulerReconciler, P
                 if ( contextEntry == null || contextEntry.getGuid() == null ) {
                     continue;
                 }
+                if ( entry.getSequenceCnt() != contextEntry.getSequenceCnt() || entry.getRetryCnt() != contextEntry.getRetryCnt() ) {
+                    continue;
+                }
                 if ( !szInstanceGuid.equals( contextEntry.getGuid().toString() ) ) {
                     continue;
                 }
@@ -126,61 +129,19 @@ public class KernelTaskSchedulerReconciler implements TaskSchedulerReconciler, P
         return false;
     }
 
-    protected void reconcileProcessCreating( InstanceEntry entry ) {
-        TaskInstanceTransitionResult result = this.mTaskInstanceLifecycleExaminer.transit(
-                entry.getGuid(),
-                TaskInstanceStatus.ProcessCreating,
-                TaskInstanceStatus.DepartureStandby,
-                TaskInstanceTransitionReason.ProcessCreationRecovered
+    protected void reportUnresolvedCreation( InstanceEntry entry ) {
+        // Absence of a local handle is not proof that a remote Create or Start failed.
+        InstanceExec exec = this.mInstanceExecMapper.queryByInstanceGuidAndRetry(
+                entry.getGuid(), entry.getSequenceCnt(), entry.getRetryCnt()
         );
-        if ( result.isSucceeded() ) {
-            log.warn(
-                    "[TaskSchedulerRecovery] Stale ProcessCreating instance returned to DepartureStandby "
-                            + "(InstanceGuid: `{}`, TaskGuid: `{}`, TaskName: `{}`) <Recovered>",
-                    entry.getGuid(),
-                    entry.getTaskGuid(),
-                    entry.getTaskName()
-            );
+        String szProcessor = null;
+        GUID pid = null;
+        if ( exec != null ) {
+            szProcessor = exec.getExecutedProcessor();
+            pid = exec.getProcessGuid();
         }
-    }
-
-    protected void reconcileProcessStandby( InstanceEntry entry, LocalDateTime targetTime ) {
-        TaskInstanceTransitionResult result = this.mTaskInstanceLifecycleExaminer.transitCurrentRetryWithRuntimeFields(
-                entry.getGuid(),
-                entry.getSequenceCnt(),
-                entry.getRetryCnt(),
-                List.of( TaskInstanceStatus.ProcessStandby ),
-                TaskInstanceStatus.Error,
-                TaskInstanceTransitionReason.ProcessFailed,
-                null,
-                targetTime,
-                targetTime,
-                "Scheduler recovery: process standby lost live launch context."
-        );
-        if ( !result.isSucceeded() ) {
-            return;
-        }
-
-        this.mTaskScheduler.instanceScheduleAllocator().reclaimInstance( entry.getGuid() );
-        int nAffectedRows = this.mInstanceExecMapper.updateStateRetryMonotonic(
-                entry.getGuid(),
-                entry.getSequenceCnt(),
-                entry.getRetryCnt(),
-                TaskInstanceExecState.Fail.getName(),
-                null,
-                null,
-                targetTime
-        );
-        if ( nAffectedRows > 0 ) {
-            this.recordExecutionLoggerAudit( entry, TaskInstanceExecState.Fail, targetTime );
-        }
-        log.warn(
-                "[TaskSchedulerRecovery] Stale ProcessStandby instance marked Error "
-                        + "(InstanceGuid: `{}`, TaskGuid: `{}`, TaskName: `{}`) <Recovered>",
-                entry.getGuid(),
-                entry.getTaskGuid(),
-                entry.getTaskName()
-        );
+        this.log.warn( "[TaskSchedulerRecovery] Unresolved {} attempt {}/{}/{} (Processor: {}, PID: {}), redispatch suppressed.",
+                entry.getRunStatus(), entry.getGuid(), entry.getSequenceCnt(), entry.getRetryCnt(), szProcessor, pid );
     }
 
     protected void reconcileStatus( TaskInstanceStatus status, LocalDateTime targetTime, long staleMillis ) {
@@ -207,12 +168,7 @@ public class KernelTaskSchedulerReconciler implements TaskSchedulerReconciler, P
                     if ( this.hasLiveLaunchContext( entry ) ) {
                         continue;
                     }
-                    if ( status == TaskInstanceStatus.ProcessCreating ) {
-                        this.reconcileProcessCreating( entry );
-                    }
-                    else if ( status == TaskInstanceStatus.ProcessStandby ) {
-                        this.reconcileProcessStandby( entry, targetTime );
-                    }
+                    this.reportUnresolvedCreation( entry );
                 }
             }
             cursor = windowEnd + 1L;

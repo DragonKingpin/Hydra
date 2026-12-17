@@ -9,7 +9,9 @@ public enum ExecutionArchitecture {
     SCRIPT,
     GENERIC_IMAGE,
     SPARK_JAR,
-    HIVE_SQL;
+    HIVE_SQL,
+    MYSQL_SQL,
+    PY_DATA_PROC_PACKAGE;
 
     public static ExecutionArchitecture fromName( String szName ) {
         if ( szName == null ) {

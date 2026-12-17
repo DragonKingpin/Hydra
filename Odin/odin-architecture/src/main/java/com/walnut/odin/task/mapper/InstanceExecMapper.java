@@ -73,18 +73,27 @@ public interface InstanceExecMapper {
             @Param( "imagePath" ) String szImagePath
     );
 
-    void updateExecutedProcessorByInstanceGuidAndRetry(
+    InstanceExec lockAttempt(
             @Param( "instanceGuid" ) GUID instanceGuid,
             @Param( "sequenceCnt" ) int nSequenceCnt,
-            @Param( "currentRetryNumber" ) int nCurrentRetryNumber,
-            @Param( "executedProcessor" ) String szExecutedProcessor
+            @Param( "currentRetryNumber" ) int nCurrentRetryNumber
     );
 
-    void updateProcessGuidByInstanceGuidAndRetry(
+    void updateBoundImage(
             @Param( "instanceGuid" ) GUID instanceGuid,
             @Param( "sequenceCnt" ) int nSequenceCnt,
             @Param( "currentRetryNumber" ) int nCurrentRetryNumber,
-            @Param( "processGuid" ) GUID processGuid
+            @Param( "imagePath" ) String szImagePath
+    );
+
+    int bindProcessIfAbsent(
+            @Param( "instanceGuid" ) GUID instanceGuid,
+            @Param( "sequenceCnt" ) int nSequenceCnt,
+            @Param( "currentRetryNumber" ) int nCurrentRetryNumber,
+            @Param( "executedProcessor" ) String szExecutedProcessor,
+            @Param( "processGuid" ) GUID processGuid,
+            @Param( "imagePath" ) String szImagePath,
+            @Param( "startTime" ) LocalDateTime startTime
     );
 
     int deleteByTaskGuids( @Param( "taskGuids" ) Collection<GUID> taskGuids );

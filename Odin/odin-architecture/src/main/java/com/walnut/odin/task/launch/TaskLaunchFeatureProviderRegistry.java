@@ -41,6 +41,7 @@ public class TaskLaunchFeatureProviderRegistry implements Pinenut {
         if ( param == null ) {
             return current;
         }
+        current.withInstantiationScenario( param.getInstantiationScenario() );
 
         for ( TaskLaunchFeatureProvider provider : this.mProviders ) {
             if ( provider == null || !provider.supports( param ) ) {
@@ -51,6 +52,7 @@ public class TaskLaunchFeatureProviderRegistry implements Pinenut {
             if ( provided != null ) {
                 current = provided;
             }
+            current.withInstantiationScenario( param.getInstantiationScenario() );
         }
         return current;
     }

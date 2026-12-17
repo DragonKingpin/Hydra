@@ -12,6 +12,10 @@ public interface TaskInstanceLifecycleExaminer extends Examiner {
 
     TaskInstanceEventHookRegistry eventHookRegistry();
 
+    boolean claimProcessCreation( InstanceEntry entry, boolean bDirect );
+
+    boolean bindCreatedProcess( InstanceEntry entry, GUID pid, String szProcessor );
+
     void recordInstanceEvent(
             InstanceEntry instance,
             TaskInstanceTransitionReason reason,

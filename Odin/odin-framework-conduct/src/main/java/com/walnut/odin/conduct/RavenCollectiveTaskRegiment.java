@@ -80,7 +80,8 @@ public class RavenCollectiveTaskRegiment implements CollectiveTaskRegiment {
 
         this.mTaskInstanceLifecycleExaminer = new KernelTaskInstanceLifecycleExaminer(
                 this.mTaskInstrument.getInstanceInstrument(),
-                this.mTaskInstrument.getRavenTaskMasterManipulator().getScheduleManipulator().getInstanceEventMapper()
+                this.mTaskInstrument.getRavenTaskMasterManipulator().getScheduleManipulator().getInstanceEventMapper(),
+                this.mTaskInstrument.getRavenTaskMasterManipulator().transaction()
         );
         this.infoLifecycle( "TaskInstanceLifecycleExaminer: `" + this.mTaskInstanceLifecycleExaminer.getClass().getName() + "` <Constructed>.", LogStatuses.StatusDone );
 

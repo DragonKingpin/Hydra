@@ -260,7 +260,10 @@ public class UniformRuntimeAtlas implements RuntimeAtlasInstrument {
                 parentTaskGuids = new ArrayList<>();
             }
             ScheduledTaskInstanceLineage lineage = this.toLineage( frame, parentTaskGuids );
-            this.purgeInstanceLineageByInstanceGuids( List.of( frame.getInstance().getInstanceEntry().getGuid() ) );
+            // Re-preparing this instance must not erase dependencies frozen by its children.
+            if ( this.mInstanceLineageAdjacentMapper != null ) {
+                this.mInstanceLineageAdjacentMapper.deleteByInstanceGuid( frame.getInstance().getInstanceEntry().getGuid() );
+            }
             for ( GUID parentTaskGuid : parentTaskGuids ) {
                 InstanceEntry parentInstance = this.resolveParentInstanceFromBatch( frameIndex, parentTaskGuid, frame );
                 if ( parentInstance == null ) {

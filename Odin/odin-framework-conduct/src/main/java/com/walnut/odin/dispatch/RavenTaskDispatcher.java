@@ -470,7 +470,6 @@ public class RavenTaskDispatcher implements TaskDispatcher {
             Collection<TaskLaunchContext> assigned = entry.getValue();
             for ( TaskLaunchContext context : assigned ) {
                 context.setAffinityProcessorName( processor.getName() );
-                this.bindProcessor( processor, context );
             }
 
             PipelineLaunchReport report;
@@ -491,7 +490,11 @@ public class RavenTaskDispatcher implements TaskDispatcher {
             launched.addAll( report.launchedProcesses() );
             consumed.addAll( report.launchedContext() );
             waiting.addAll( report.waitingContext() );
-            this.recordExecutedProcessors( report.launchedContext(), processor );
+            for ( TaskLaunchContext context : report.launchedContext() ) {
+                if ( context.getLaunchedProcess() != null ) {
+                    this.bindProcessor( processor, context );
+                }
+            }
         }
 
         return DefaultPipelineLaunchReport.executed(
@@ -517,7 +520,6 @@ public class RavenTaskDispatcher implements TaskDispatcher {
             launched.addAll( report.launchedProcesses() );
             consumed.addAll( report.launchedContext() );
             waiting.addAll( report.waitingContext() );
-            this.recordExecutedProcessors( report.launchedContext(), processor );
         }
 
         return DefaultPipelineLaunchReport.executed(
@@ -562,38 +564,6 @@ public class RavenTaskDispatcher implements TaskDispatcher {
             return null;
         }
         return this.mAffinityTable.get( key );
-    }
-
-    protected void recordExecutedProcessors(
-            Collection<TaskLaunchContext> contexts, TaskExecutionProcessor processor
-    ) {
-        if ( contexts == null || contexts.isEmpty() ) {
-            return;
-        }
-        for ( TaskLaunchContext context : contexts ) {
-            this.recordExecutedProcessor( context, processor );
-        }
-    }
-
-    protected void recordExecutedProcessor( TaskLaunchContext context, TaskExecutionProcessor processor ) {
-        if ( context == null || processor == null || context.getTaskInstance() == null ) {
-            return;
-        }
-        if ( context.getLaunchedProcess() == null ) {
-            return;
-        }
-        if ( context.getTaskInstance().getInstanceEntry() == null ) {
-            return;
-        }
-        if ( context.getTaskInstance().getInstanceEntry().getGuid() == null ) {
-            return;
-        }
-        this.mInstanceExecMapper.updateExecutedProcessorByInstanceGuidAndRetry(
-                context.getTaskInstance().getInstanceEntry().getGuid(),
-                context.getTaskInstance().getInstanceEntry().getSequenceCnt(),
-                context.getTaskInstance().getInstanceEntry().getRetryCnt(),
-                processor.getName()
-        );
     }
 
     @Override

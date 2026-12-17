@@ -13,6 +13,9 @@ import com.pinecone.framework.util.id.Identification;
 import com.pinecone.hydra.deploy.Server;
 import com.pinecone.hydra.proc.UProcess;
 import com.walnut.odin.conduct.CollectiveTaskRegiment;
+import com.walnut.odin.dispatch.selection.ProcessorSelectionCandidate;
+import com.walnut.odin.dispatch.selection.ProcessorSelectionRequest;
+import com.walnut.odin.dispatch.selection.ProcessorSelectionResult;
 import com.walnut.odin.processor.anonymous.AnonymousTaskProcessorRegistry;
 import com.walnut.odin.processor.anonymous.RavenAnonymousTaskProcessorRegistry;
 import com.walnut.odin.processor.event.GenericTaskProcessorEventHookRegistry;
@@ -24,6 +27,20 @@ import com.walnut.odin.task.troll.LaunchFeature;
 import com.walnut.odin.task.troll.TaskExecutionLauncher;
 
 class AdaptiveCapacityDispatchStrategyExclusiveTest {
+
+    @Test
+    void dispatcherExposesSelectionWithoutTaskOrInstance() throws Exception {
+        ProcessorSelectionRequest request = new ProcessorSelectionRequest();
+        request.setExecArch( "PY_ARTIFACT" );
+        ProcessorSelectionCandidate candidate = new ProcessorSelectionCandidate(
+                "python", "[\"PY_ARTIFACT\"]", false, 0
+        );
+
+        ProcessorSelectionResult result = new StubDispatcher().selectProcessor( request, List.of( candidate ) );
+
+        Assertions.assertSame( candidate, result.getCandidate() );
+        Assertions.assertEquals( ProcessorSelectionResult.Reason.AUTOMATIC, result.getReason() );
+    }
 
     @Test
     void normalDispatchSkipsExclusiveProcessor() throws Exception {
@@ -99,6 +116,36 @@ class AdaptiveCapacityDispatchStrategyExclusiveTest {
         );
 
         Assertions.assertTrue( exception.getMessage().contains( "Designated processor `missing` not available." ) );
+    }
+
+    @Test
+    void taskDispatchRetainsCapacityBeforePriorityOrdering() throws Exception {
+        for ( int threshold : List.of( 1, 16 ) ) {
+            StubProcessor highPriority = new StubProcessor( "high-priority", false, 1, 100 );
+            StubProcessor highCapacity = new StubProcessor( "high-capacity", false, 4, 0 );
+            Map<TaskExecutionProcessor, Collection<TaskLaunchContext>> plan = new AdaptiveCapacityDispatchStrategy( threshold ).dispatch(
+                    List.of( highPriority, highCapacity ),
+                    List.of( context( "capacity-first", new LaunchFeature() ) ),
+                    new StubDispatcher()
+            );
+            Assertions.assertSame( highCapacity, onlyProcessor( plan ) );
+            Assertions.assertEquals( 4, highCapacity.getTaskExecutionQueue().pendingCapacity() );
+        }
+    }
+
+    @Test
+    void taskDispatchUsesSharedPriorityAndNameTieBreakers() throws Exception {
+        for ( int threshold : List.of( 1, 16 ) ) {
+            StubProcessor low = new StubProcessor( "0-low", false, 4, 0 );
+            StubProcessor first = new StubProcessor( "a-first", false, 4, 10 );
+            StubProcessor second = new StubProcessor( "b-second", false, 4, 10 );
+            Map<TaskExecutionProcessor, Collection<TaskLaunchContext>> plan = new AdaptiveCapacityDispatchStrategy( threshold ).dispatch(
+                    List.of( second, low, first ),
+                    List.of( context( "priority-first", new LaunchFeature() ) ),
+                    new StubDispatcher()
+            );
+            Assertions.assertSame( first, onlyProcessor( plan ) );
+        }
     }
 
     private static TaskExecutionProcessor onlyProcessor(
@@ -271,11 +318,17 @@ class AdaptiveCapacityDispatchStrategyExclusiveTest {
 
         private final String name;
         private final boolean exclusive;
+        private final int priority;
         private final TaskExecutionQueue queue;
 
         private StubProcessor( String name, boolean exclusive, int capacity ) {
+            this( name, exclusive, capacity, 0 );
+        }
+
+        private StubProcessor( String name, boolean exclusive, int capacity, int priority ) {
             this.name = name;
             this.exclusive = exclusive;
+            this.priority = priority;
             this.queue = new GenericI32TaskQueue( new StubTaskQueueMeta( name + "-queue", capacity ) );
         }
 
@@ -321,7 +374,7 @@ class AdaptiveCapacityDispatchStrategyExclusiveTest {
 
         @Override
         public int getPriority() {
-            return 0;
+            return this.priority;
         }
 
         @Override

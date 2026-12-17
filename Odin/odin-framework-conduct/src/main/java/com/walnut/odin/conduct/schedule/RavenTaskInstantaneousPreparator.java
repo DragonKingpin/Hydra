@@ -18,6 +18,9 @@ import com.pinecone.hydra.task.kom.instance.InstanceEntry;
 import com.pinecone.hydra.task.marshal.TaskScheduleType;
 import com.pinecone.hydra.unit.imperium.entity.TreeNode;
 import com.walnut.odin.atlas.graph.RuntimeAtlasInstrument;
+import com.pinecone.hydra.task.ibatis.InstanceNodeMapper;
+import com.walnut.odin.conduct.entity.GenericInstanceEvent;
+import com.walnut.odin.task.mapper.TaskDebugRecordMapper;
 import com.walnut.odin.conduct.entity.GenericInstanceExec;
 import com.walnut.odin.conduct.entity.InstanceExec;
 import com.walnut.odin.conduct.lifecycle.TaskInstanceTransitionReason;
@@ -196,7 +199,15 @@ public class RavenTaskInstantaneousPreparator implements TaskInstantaneousPrepar
             return;
         }
 
-        InstanceExec exec = new GenericInstanceExec();
+        this.mInstanceExecMapper.insert( this.initialExec( instance ) );
+    }
+
+    protected InstanceExec initialExec( RavenTaskInstance instance ) {
+        InstanceEntry entry         = instance.getInstanceEntry();
+        GUID          instanceGuid  = entry.getGuid();
+        int           nSequenceCnt  = entry.getSequenceCnt();
+        int           nRetryCnt     = entry.getRetryCnt();
+        InstanceExec  exec          = new GenericInstanceExec();
         exec.setTaskGuid( entry.getTaskGuid() );
         exec.setInstanceGuid( instanceGuid );
         exec.setTaskName( instance.getOwnedTask().getName() );
@@ -210,7 +221,32 @@ public class RavenTaskInstantaneousPreparator implements TaskInstantaneousPrepar
         exec.setSequenceCnt( nSequenceCnt );
         exec.setCurrentRetryNumber( nRetryCnt );
         exec.setRetryTimes( entry.getRetryTimes() );
-        this.mInstanceExecMapper.insert( exec );
+        return exec;
+    }
+
+    protected void persistDebug( RavenTaskInstance instance, TaskInstantaneousContext context ) {
+        InstanceEntry entry = instance.getInstanceEntry();
+        this.mRavenTaskMasterManipulator.transaction().required( scope -> {
+            scope.mapper( InstanceNodeMapper.class ).insert( entry );
+            scope.mapper( InstanceExecMapper.class ).insert( this.initialExec( instance ) );
+
+            GenericInstanceEvent event = new GenericInstanceEvent();
+            event.setGuid( this.mCentralizedTaskInstrument.getGuidAllocator().nextGUID() );
+            event.setTaskGuid( entry.getTaskGuid() );
+            event.setInstanceGuid( entry.getGuid() );
+            event.setInstanceName( entry.getInstanceName() );
+            event.setRetryTimes( entry.getRetryTimes() );
+            event.setSequenceCnt( entry.getSequenceCnt() );
+            event.setCurrentRetryNumber( entry.getRetryCnt() );
+            event.setEventType( TaskInstanceTransitionReason.TimeReady.getEventType() );
+            event.setState( InstanceEventType.TaskTimeReady.getName() );
+            event.setExecTime( LocalDateTime.now() );
+            event.setEventContext( "{}" );
+            scope.mapper( InstanceEventMapper.class ).insert( event );
+
+            scope.mapper( TaskDebugRecordMapper.class ).insert( this.mCentralizedTaskInstrument.getGuidAllocator().nextGUID(), entry, context );
+            return null;
+        } );
     }
 
     protected void ensureTaskEventTimeReady( RavenTaskInstance instance ) {
@@ -247,6 +283,7 @@ public class RavenTaskInstantaneousPreparator implements TaskInstantaneousPrepar
 
     protected LaunchFeature prepareLaunchFeature( TaskElement element, TaskInstantaneousContext context, LocalDateTime bizTimeEpoch ) {
         LaunchFeature feature = new LaunchFeature();
+        feature.withInstantiationScenario( context.getInstantiationScenario() );
         feature.setBizTimeEpoch( bizTimeEpoch );
         feature.setAllowAsymmetricImage( context.isAllowAsymmetricImage() );
         feature.setAllowInstantaneousDepartureBypass( context.isAllowInstantaneousDepartureBypass() );
@@ -310,6 +347,12 @@ public class RavenTaskInstantaneousPreparator implements TaskInstantaneousPrepar
         }
 
         LaunchFeature feature = this.prepareLaunchFeature( element, context, bizTimeEpoch );
+
+        if ( context.getMode() == TaskInstantaneousMode.Debug ) {
+            feature.setInstanceWriter( ignored -> this.persistDebug( instance, context ) );
+            this.mTaskExecutionLauncher.initializeInstance( instance, feature );
+            return new TaskInstantaneousPrepareResult( context, instance );
+        }
 
         this.mTaskExecutionLauncher.initializeInstance( instance, feature );
         if ( !this.shouldBypassLineage( context ) ) {

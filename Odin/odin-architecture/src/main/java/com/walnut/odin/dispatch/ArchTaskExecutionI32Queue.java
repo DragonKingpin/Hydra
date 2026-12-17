@@ -115,7 +115,10 @@ public abstract class ArchTaskExecutionI32Queue implements TaskExecutionQueue {
                 }
 
                 try {
-                    consumer.tryConsume( context );
+                    if ( !consumer.tryConsume( context ) ) {
+                        --nConsume;
+                        continue;
+                    }
                 }
                 catch ( TaskConsumeException e ) {
                     ConsumeCompromisedPolice police = consumer.compromisedPolice();
@@ -208,7 +211,10 @@ public abstract class ArchTaskExecutionI32Queue implements TaskExecutionQueue {
             for ( TaskLaunchContext context : products ) {
                 if ( nIndex < nConsume ) {
                     try {
-                        consumer.tryConsume( context );
+                        if ( !consumer.tryConsume( context ) ) {
+                            ++nIndex;
+                            continue;
+                        }
                     }
                     catch ( TaskConsumeException e ) {
                         ConsumeCompromisedPolice police = consumer.compromisedPolice();

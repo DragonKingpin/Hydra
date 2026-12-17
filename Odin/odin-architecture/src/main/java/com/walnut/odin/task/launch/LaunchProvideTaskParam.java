@@ -6,6 +6,7 @@ import com.pinecone.framework.system.prototype.Pinenut;
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.hydra.task.kom.instance.InstanceEntry;
 import com.pinecone.hydra.task.marshal.TaskScheduleType;
+import com.walnut.odin.task.TaskInstantiationScenario;
 
 public class LaunchProvideTaskParam implements Pinenut {
 
@@ -23,6 +24,36 @@ public class LaunchProvideTaskParam implements Pinenut {
     protected LocalDateTime mBusinessTime;
     protected LocalDateTime mExpectTime;
     protected LocalDateTime mFireTime;
+    protected TaskInstantiationScenario mInstantiationScenario = TaskInstantiationScenario.PRODUCTION;
+    protected String        mszDebugSource;
+    protected String        mszResultProvider;
+
+    public TaskInstantiationScenario getInstantiationScenario() {
+        return this.mInstantiationScenario;
+    }
+
+    public void setInstantiationScenario( TaskInstantiationScenario scenario ) {
+        if ( scenario == null ) {
+            throw new IllegalArgumentException( "Instantiation scenario is required." );
+        }
+        this.mInstantiationScenario = scenario;
+    }
+
+    public String getDebugSource() {
+        return this.mszDebugSource;
+    }
+
+    public void setDebugSource( String szDebugSource ) {
+        this.mszDebugSource = szDebugSource;
+    }
+
+    public String getResultProvider() {
+        return this.mszResultProvider;
+    }
+
+    public void setResultProvider( String szResultProvider ) {
+        this.mszResultProvider = szResultProvider;
+    }
 
     public static LaunchProvideTaskParam from( InstanceEntry entry ) {
         LaunchProvideTaskParam param = new LaunchProvideTaskParam();

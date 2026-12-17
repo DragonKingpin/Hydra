@@ -4,11 +4,13 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.pinecone.hydra.system.ko.MetaPersistenceException;
+import com.pinecone.framework.util.id.GUID;
 import com.pinecone.hydra.task.TaskInstanceStatus;
 import com.pinecone.hydra.task.kom.instance.InstanceEntry;
 import com.walnut.odin.conduct.lifecycle.TaskInstanceTransitionReason;
@@ -18,6 +20,7 @@ import com.walnut.odin.dispatch.PipelineLaunchReport;
 import com.walnut.odin.dispatch.TaskDispatchException;
 import com.walnut.odin.dispatch.TaskLaunchContext;
 import com.walnut.odin.task.launch.LaunchProvideTaskParam;
+import com.walnut.odin.conduct.schedule.launch.RavenTaskLaunchParamResolver;
 import com.walnut.odin.task.troll.GenericRavenTaskInstance;
 import com.walnut.odin.task.troll.InstanceLaunchException;
 import com.walnut.odin.task.troll.LaunchFeature;
@@ -58,6 +61,10 @@ public class RavenInstanceInstantaneousImpetus implements InstanceInstantaneousI
                     result.getLaunchContexts().addAll( bypassed );
                 }
             }
+            result.getLaunchContexts().removeIf( context -> context.getLaunchedProcess() == null );
+            for ( TaskLaunchContext context : result.getLaunchContexts() ) {
+                result.getClaimedInstances().add( context.getTaskInstance().getInstanceEntry() );
+            }
             return result;
         }
         catch ( MetaPersistenceException e ) {
@@ -65,84 +72,9 @@ public class RavenInstanceInstantaneousImpetus implements InstanceInstantaneousI
         }
     }
 
-    protected void pipeLaunchPreparedOrWait( Collection<TaskLaunchContext> contexts )
-            throws InstanceLaunchException, TaskDispatchException, MetaPersistenceException {
-        try {
-            PipelineLaunchReport report = this.mTaskScheduler.taskDispatcher().pipeLaunchPrepared( contexts );
-            this.returnIdleContextsToResourceWait( contexts, report );
-        }
-        catch ( TaskDispatchException e ) {
-            this.returnWaitingContextsToResourceWait( contexts );
-            throw e;
-        }
-    }
-
-    protected void returnIdleContextsToResourceWait(
-            Collection<TaskLaunchContext> contexts, PipelineLaunchReport report
-    ) throws MetaPersistenceException {
-        if ( report == null ) {
-            this.returnWaitingContextsToResourceWait( contexts );
-            return;
-        }
-
-        this.returnWaitingContextsToResourceWait( report.waitingContext() );
-        if ( this.hasLaunchDisposition( report ) ) {
-            return;
-        }
-
-        this.returnWaitingContextsToResourceWait( contexts );
-    }
-
-    protected boolean hasLaunchDisposition( PipelineLaunchReport report ) {
-        if ( report.launchedContext() != null && !report.launchedContext().isEmpty() ) {
-            return true;
-        }
-        if ( report.waitingContext() != null && !report.waitingContext().isEmpty() ) {
-            return true;
-        }
-        if ( report.launchedProcesses() != null && !report.launchedProcesses().isEmpty() ) {
-            return true;
-        }
-        return false;
-    }
-
-    protected void returnWaitingContextsToResourceWait( Collection<TaskLaunchContext> contexts )
-            throws MetaPersistenceException {
-        if ( contexts == null || contexts.isEmpty() ) {
-            return;
-        }
-
-        for ( TaskLaunchContext context : contexts ) {
-            if ( context == null || context.getTaskInstance() == null ) {
-                continue;
-            }
-
-            InstanceEntry instance = context.getTaskInstance().getInstanceEntry();
-            this.returnInstanceToResourceWait( instance );
-        }
-    }
-
-    protected void returnInstanceToResourceWait( InstanceEntry instance ) throws MetaPersistenceException {
-        if ( instance == null || instance.getGuid() == null ) {
-            return;
-        }
-
-        TaskInstanceTransitionResult result = this.mTaskScheduler.taskInstanceLifecycleExaminer().transitAny(
-                instance.getGuid(),
-                List.of( TaskInstanceStatus.ProcessCreating, TaskInstanceStatus.DepartureStandby ),
-                TaskInstanceStatus.ResourceWait,
-                TaskInstanceTransitionReason.ResourceWait
-        );
-        if ( !result.isSucceeded() ) {
-            return;
-        }
-
-        instance.setInstanceStatus( TaskInstanceStatus.ResourceWait );
-        this.mTaskScheduler.instanceScheduleAllocator().reclaimInstance( instance.getGuid() );
-        this.log.warn(
-                "[InstantaneousDepartureWait] Instance `{}` was not launched and returned to ResourceWait.",
-                instance.getGuid()
-        );
+    protected void pipeLaunchPreparedOrWait( Collection<TaskLaunchContext> contexts ) throws InstanceLaunchException, TaskDispatchException {
+        // An unconsumed candidate stays in DepartureStandby. Only the consumer claims it.
+        this.mTaskScheduler.taskDispatcher().pipeLaunchPrepared( contexts );
     }
 
     protected Collection<TaskLaunchContext> prepareBypassedLaunchContexts(
@@ -153,6 +85,7 @@ public class RavenInstanceInstantaneousImpetus implements InstanceInstantaneousI
         }
 
         Collection<TaskLaunchContext> contexts = new ArrayList<>();
+        Map<GUID, LaunchProvideTaskParam> params = new RavenTaskLaunchParamResolver( this.mTaskScheduler.taskInstrument() ).resolve( instances );
         for ( InstanceEntry instance : instances ) {
             if ( instance == null || instance.getGuid() == null ) {
                 continue;
@@ -168,10 +101,7 @@ public class RavenInstanceInstantaneousImpetus implements InstanceInstantaneousI
                 continue;
             }
 
-            // Temporary manual/debug execution shortcut:
-            // instantaneous execution has no dedicated waiting pool yet. Keep the departure
-            // checks for visibility, but do not block manual/debug execution here. Remove this
-            // block when a dedicated debug cluster or instantaneous pool is introduced.
+            // Bypass waiting policy only. The processor must still win the database claim.
             this.log.warn(
                     "[InstantaneousDebugDepartureBypass] Instance `{}` did not pass departure gate, continue launching for manual/debug execution.",
                     instance.getGuid()
@@ -180,8 +110,8 @@ public class RavenInstanceInstantaneousImpetus implements InstanceInstantaneousI
             if ( actualScheduleTime == null ) {
                 actualScheduleTime = LocalDateTime.now();
             }
-            TaskInstanceTransitionResult result = this.mTaskScheduler.taskInstanceLifecycleExaminer().transitAnyWithScheduleTime(
-                    instance.getGuid(),
+            TaskInstanceTransitionResult result = this.mTaskScheduler.taskInstanceLifecycleExaminer().transitCurrentRetryWithScheduleAndRuntimeFields(
+                    instance.getGuid(), instance.getSequenceCnt(), instance.getRetryCnt(),
                     List.of(
                             TaskInstanceStatus.New,
                             TaskInstanceStatus.DependencyWait,
@@ -190,7 +120,7 @@ public class RavenInstanceInstantaneousImpetus implements InstanceInstantaneousI
                     ),
                     TaskInstanceStatus.DepartureStandby,
                     TaskInstanceTransitionReason.InstantaneousBypass,
-                    actualScheduleTime
+                    actualScheduleTime, null, null, null, null, "{}"
             );
             if ( !result.isSucceeded() ) {
                 continue;
@@ -201,7 +131,7 @@ public class RavenInstanceInstantaneousImpetus implements InstanceInstantaneousI
 
             LaunchFeature feature = new LaunchFeature();
             feature.mergeLaunchOptions( launchFeature );
-            feature = this.provideLaunchFeature( instance, feature );
+            feature = this.provideLaunchFeature( params.get( instance.getGuid() ), feature );
             contexts.add( TaskLaunchContext.of(
                     new GenericRavenTaskInstance( instance, this.mTaskScheduler.taskInstrument() ),
                     feature
@@ -210,9 +140,9 @@ public class RavenInstanceInstantaneousImpetus implements InstanceInstantaneousI
         return contexts;
     }
 
-    protected LaunchFeature provideLaunchFeature( InstanceEntry instance, LaunchFeature launchFeature ) {
+    protected LaunchFeature provideLaunchFeature( LaunchProvideTaskParam param, LaunchFeature launchFeature ) {
         return this.mTaskScheduler.taskLaunchFeatureProviderRegistry().apply(
-                LaunchProvideTaskParam.from( instance ),
+                param,
                 launchFeature
         );
     }

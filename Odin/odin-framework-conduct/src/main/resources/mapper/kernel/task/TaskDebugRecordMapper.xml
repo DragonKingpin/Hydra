@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.walnut.odin.task.mapper.TaskDebugRecordMapper">
+    <insert id="insert">
+        INSERT INTO odin_task_debug_record
+            (guid, project_guid, task_guid, instance_guid, task_name, task_type, operator_name, source_ref, result_provider, result_state)
+        VALUES
+            (#{guid}, #{context.debugProject}, #{entry.taskGuid}, #{entry.guid}, #{entry.taskName}, #{entry.taskType},
+             #{context.debugOperator}, #{context.debugSource}, #{context.resultProvider},
+             <choose><when test="context.resultProvider != null">'PENDING'</when><otherwise>'NONE'</otherwise></choose>)
+    </insert>
+
+    <sql id="fields">
+        dbg.id, dbg.guid, dbg.project_guid AS projectGuid, dbg.task_guid AS taskGuid, dbg.instance_guid AS instanceGuid,
+        dbg.task_name AS taskName, dbg.task_type AS taskType, dbg.operator_name AS operatorName,
+        dbg.source_ref AS sourceRef, dbg.result_provider AS resultProvider, dbg.create_time AS createTime,
+        ins.run_status AS status, ins.sequence_cnt AS sequenceCnt, ins.retry_cnt AS retryCnt,
+        ins.create_time AS instanceCreatedAt, ins.start_time AS startTime, ins.finish_time AS finishTime,
+        ins.error_cause AS errorCause,
+        CASE WHEN dbg.result_provider IS NULL THEN 'NONE'
+             WHEN dbg.result_sequence IS NULL OR dbg.result_sequence != ins.sequence_cnt OR dbg.result_retry != ins.retry_cnt THEN 'PENDING'
+             WHEN dbg.result_state = 'READY' AND dbg.result_expire_time &lt;= UTC_TIMESTAMP() THEN 'EXPIRED'
+             ELSE dbg.result_state END AS resultState
+    </sql>
+    <sql id="tables">
+        FROM odin_task_debug_record AS dbg
+        INNER JOIN hydra_task_instances AS ins ON ins.guid = dbg.instance_guid
+    </sql>
+    <sql id="filters">
+        WHERE dbg.project_guid = #{query.projectGuid}
+        <if test="query.taskGuid != null and query.taskGuid != ''">AND dbg.task_guid = #{query.taskGuid}</if>
+        <if test="query.taskName != null and query.taskName != ''">AND dbg.task_name LIKE CONCAT('%', #{query.taskName}, '%')</if>
+        <if test="query.taskType != null and query.taskType != ''">AND dbg.task_type = #{query.taskType}</if>
+        <if test="query.status != null and query.status != ''">AND ins.run_status = #{query.status}</if>
+        <if test="query.operatorName != null and query.operatorName != ''">AND dbg.operator_name = #{query.operatorName}</if>
+        <if test="query.start != null and query.start != ''">AND dbg.create_time &gt;= #{query.start}</if>
+        <if test="query.end != null and query.end != ''">AND dbg.create_time &lt; #{query.end}</if>
+    </sql>
+    <select id="find" resultType="map">
+        SELECT <include refid="fields"/>,
+               project.title AS projectTitle, project.name AS projectName, ins.run_count AS runCount,
+               attempt.id AS execId, attempt.executed_processor AS executedProcessor,
+               attempt.cluster_name AS clusterName, attempt.processor_queue AS processorQueue,
+               attempt.start_time AS execStartTime, attempt.run_time AS execRunTime, attempt.finish_time AS execFinishTime,
+               (SELECT MIN(first_exec.run_time) FROM odin_task_instance_exec AS first_exec
+                WHERE first_exec.instance_guid = ins.guid) AS firstRunTime,
+               CASE WHEN dbg.result_sequence = ins.sequence_cnt AND dbg.result_retry = ins.retry_cnt THEN dbg.result_ref END AS resultRef,
+               CASE WHEN dbg.result_sequence = ins.sequence_cnt AND dbg.result_retry = ins.retry_cnt THEN dbg.result_abstract END AS resultAbstract,
+               <!-- result_expire_time is a UTC DATETIME. Do not reinterpret it in the JDBC session zone. -->
+               CASE WHEN dbg.result_sequence = ins.sequence_cnt AND dbg.result_retry = ins.retry_cnt
+                    THEN DATE_FORMAT(dbg.result_expire_time, '%Y-%m-%dT%H:%i:%sZ') END AS expiresAt
+        <include refid="tables"/>
+        LEFT JOIN odin_task_projects AS project ON project.guid = dbg.project_guid
+        LEFT JOIN odin_task_instance_exec AS attempt
+               ON attempt.instance_guid = ins.guid
+              AND attempt.sequence_cnt = ins.sequence_cnt
+              AND attempt.current_retry_number = ins.retry_cnt
+        WHERE dbg.instance_guid = #{instanceGuid}
+    </select>
+    <select id="findLaunchContexts" resultType="map">
+        SELECT instance_guid AS instanceGuid, source_ref AS sourceRef, result_provider AS resultProvider
+        FROM odin_task_debug_record
+        WHERE instance_guid IN
+        <foreach collection="instanceGuids" item="guid" open="(" separator="," close=")">
+            #{guid}
+        </foreach>
+    </select>
+    <select id="list" resultType="map">
+        SELECT <include refid="fields"/> <include refid="tables"/> <include refid="filters"/>
+        ORDER BY dbg.create_time DESC, dbg.id DESC LIMIT #{query.offset}, #{query.size}
+    </select>
+    <select id="count" resultType="long">
+        SELECT COUNT(1) <include refid="tables"/> <include refid="filters"/>
+    </select>
+    <select id="pending" resultType="map">
+        SELECT <include refid="fields"/> <include refid="tables"/>
+        WHERE dbg.result_provider IS NOT NULL AND ins.run_status IN (#{status}, 'Error', 'Killed', 'AuditFailed')
+          AND (dbg.result_sequence IS NULL OR dbg.result_sequence != ins.sequence_cnt OR dbg.result_retry != ins.retry_cnt)
+        ORDER BY dbg.update_time, dbg.id LIMIT 32
+    </select>
+    <update id="bind">
+        UPDATE odin_task_debug_record AS dbg
+        INNER JOIN hydra_task_instances AS ins ON ins.guid = dbg.instance_guid
+        SET dbg.result_ref = #{record.resultRef}, dbg.result_abstract = #{record.resultAbstract},
+            dbg.result_state = #{record.state}, dbg.result_expire_time = #{record.expiresAt},
+            dbg.result_sequence = #{record.sequenceCnt}, dbg.result_retry = #{record.retryCnt}
+        WHERE dbg.instance_guid = #{record.instanceGuid}
+          AND ins.sequence_cnt = #{record.sequenceCnt} AND ins.retry_cnt = #{record.retryCnt}
+    </update>
+</mapper>

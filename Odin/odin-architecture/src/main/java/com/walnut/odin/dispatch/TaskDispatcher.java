@@ -8,6 +8,10 @@ import com.pinecone.framework.util.id.Identification;
 import com.pinecone.hydra.proc.UProcess;
 import com.walnut.odin.conduct.CollectiveTaskRegiment;
 import com.walnut.odin.dispatch.entity.TaskProcessorEntity;
+import com.walnut.odin.dispatch.selection.ProcessorSelectionCandidate;
+import com.walnut.odin.dispatch.selection.ProcessorSelectionRequest;
+import com.walnut.odin.dispatch.selection.ProcessorSelectionResult;
+import com.walnut.odin.dispatch.selection.ProcessorSelector;
 import com.walnut.odin.processor.anonymous.AnonymousTaskProcessorRegistry;
 import com.walnut.odin.processor.event.TaskProcessorEventHookRegistry;
 import com.walnut.odin.processor.runtime.TaskProcessorRuntime;
@@ -47,6 +51,12 @@ public interface TaskDispatcher extends Pinenut {
     TaskExecutionProcessor getProcessorByName( String szProcessorName );
 
     TaskExecutionProcessor getProcessorByClientId( long nClientId );
+
+    default ProcessorSelectionResult selectProcessor(
+            ProcessorSelectionRequest request, Collection<ProcessorSelectionCandidate> candidates
+    ) throws TaskDispatchException {
+        return new ProcessorSelector().select( request, candidates );
+    }
 
 
     void setProcessorAffinity( String szProcessorName, TaskLaunchContext launchContext );

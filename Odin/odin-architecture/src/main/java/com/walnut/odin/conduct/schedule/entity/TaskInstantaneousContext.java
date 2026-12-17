@@ -5,6 +5,7 @@ import java.time.LocalDateTime;
 import com.pinecone.framework.system.prototype.Pinenut;
 import com.pinecone.framework.util.id.GUID;
 import com.walnut.odin.task.troll.LaunchFeature;
+import com.walnut.odin.task.TaskInstantiationScenario;
 
 public class TaskInstantaneousContext implements Pinenut {
 
@@ -17,6 +18,35 @@ public class TaskInstantaneousContext implements Pinenut {
     protected TaskInstantaneousMode mMode = TaskInstantaneousMode.Immediate;
     protected boolean             mbAllowLineageBypass;
     protected boolean             mbAllowInstantaneousDepartureBypass;
+
+
+    protected String mszDebugProject;
+    protected String mszDebugSource;
+    protected String mszResultProvider;
+    protected String mszDebugOperator;
+
+    public void bindDebug( String szProject, String szSource, String szProvider, String szOperator ) {
+        this.mszDebugProject   = szProject;
+        this.mszDebugSource    = szSource;
+        this.mszResultProvider = szProvider;
+        this.mszDebugOperator  = szOperator;
+    }
+
+    public String getDebugProject() {
+        return this.mszDebugProject;
+    }
+
+    public String getDebugSource() {
+        return this.mszDebugSource;
+    }
+
+    public String getResultProvider() {
+        return this.mszResultProvider;
+    }
+
+    public String getDebugOperator() {
+        return this.mszDebugOperator;
+    }
 
     public GUID getTaskGuid() {
         return this.mTaskGuid;
@@ -92,6 +122,7 @@ public class TaskInstantaneousContext implements Pinenut {
 
     public LaunchFeature toLaunchFeature() {
         LaunchFeature launchFeature = new LaunchFeature();
+        launchFeature.withInstantiationScenario( this.getInstantiationScenario() );
         launchFeature.withAllowAsymmetricImage( this.mbAllowAsymmetricImage );
         launchFeature.withAllowInstantaneousDepartureBypass( this.mbAllowInstantaneousDepartureBypass );
 
@@ -104,6 +135,13 @@ public class TaskInstantaneousContext implements Pinenut {
         }
 
         return launchFeature;
+    }
+
+    public TaskInstantiationScenario getInstantiationScenario() {
+        if ( this.mMode == TaskInstantaneousMode.Debug ) {
+            return TaskInstantiationScenario.DEBUG;
+        }
+        return TaskInstantiationScenario.PRODUCTION;
     }
 
     protected static String normalizeProcessorName( String processorName ) {

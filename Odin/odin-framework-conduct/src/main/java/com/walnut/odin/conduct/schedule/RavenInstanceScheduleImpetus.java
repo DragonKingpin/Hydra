@@ -4,10 +4,8 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -43,6 +41,7 @@ import com.walnut.odin.task.mapper.InstanceExecAuditMapper;
 import com.walnut.odin.task.source.RavenTaskMasterManipulator;
 import com.walnut.odin.task.source.ScheduleManipulator;
 import com.walnut.odin.task.launch.LaunchProvideTaskParam;
+import com.walnut.odin.conduct.schedule.launch.RavenTaskLaunchParamResolver;
 import com.walnut.odin.task.troll.GenericRavenTaskInstance;
 import com.walnut.odin.task.troll.LaunchFeature;
 import com.walnut.odin.task.troll.TaskExecutionLauncher;
@@ -276,6 +275,7 @@ public class RavenInstanceScheduleImpetus implements InstanceScheduleImpetus {
     // [Prelaunch-Stage2] 已完成并行调度配额分配，启动准备程序
     protected Collection<TaskLaunchContext> initializePrelaunchSequence( Collection<InstanceEntry> fittedInstances ) {
         Collection<TaskLaunchContext> li = new ArrayList<>();
+        Map<GUID, LaunchProvideTaskParam> params = new RavenTaskLaunchParamResolver( this.mCentralizedTaskInstrument ).resolve( fittedInstances );
         for ( InstanceEntry fittedInstance : fittedInstances ) {
             RavenTaskInstance instance      = new GenericRavenTaskInstance( fittedInstance, this.mCentralizedTaskInstrument );
             LaunchFeature launchFeature     = new LaunchFeature();
@@ -286,7 +286,7 @@ public class RavenInstanceScheduleImpetus implements InstanceScheduleImpetus {
                 // 这里不是建议分配，而是绑核
                 launchFeature.withProcessorDesignated( szDesignatedProcessor );
             }
-            launchFeature = this.provideLaunchFeature( fittedInstance, launchFeature );
+            launchFeature = this.provideLaunchFeature( params.get( fittedInstance.getGuid() ), launchFeature );
             TaskLaunchContext launchContext = TaskLaunchContext.of( instance, launchFeature );
             if ( StringUtils.isNoneEmpty( fittedInstance.getAffinityProcessor() ) ) {
                 launchContext.setAffinityProcessorName( fittedInstance.getAffinityProcessor() );
@@ -297,9 +297,9 @@ public class RavenInstanceScheduleImpetus implements InstanceScheduleImpetus {
         return li;
     }
 
-    protected LaunchFeature provideLaunchFeature( InstanceEntry instance, LaunchFeature launchFeature ) {
+    protected LaunchFeature provideLaunchFeature( LaunchProvideTaskParam param, LaunchFeature launchFeature ) {
         return this.mTaskScheduler.taskLaunchFeatureProviderRegistry().apply(
-                LaunchProvideTaskParam.from( instance ),
+                param,
                 launchFeature
         );
     }
@@ -331,34 +331,6 @@ public class RavenInstanceScheduleImpetus implements InstanceScheduleImpetus {
         }
 
         this.traceDiscardedInstances( context.getDiscardedInstances() );
-    }
-
-    protected Collection<TaskLaunchContext> prepareDepartureLaunchContexts(
-            Collection<InstanceEntry> departureStandbyInstances, LocalDateTime scheduleTime
-    ) throws MetaPersistenceException {
-        if ( departureStandbyInstances == null || departureStandbyInstances.isEmpty() ) {
-            return List.of();
-        }
-
-        Collection<InstanceEntry> claimedInstances = new ArrayList<>();
-        for ( InstanceEntry instance : departureStandbyInstances ) {
-            TaskInstanceTransitionResult result = this.mTaskInstanceLifecycleExaminer.transitWithScheduleTime(
-                    instance.getGuid(),
-                    TaskInstanceStatus.DepartureStandby,
-                    TaskInstanceStatus.ProcessCreating,
-                    TaskInstanceTransitionReason.ProcessCreationClaim,
-                    scheduleTime
-            );
-            if ( !result.isSucceeded() ) {
-                continue;
-            }
-
-            instance.setScheduleTime( scheduleTime );
-            instance.setInstanceStatus( TaskInstanceStatus.ProcessCreating );
-            claimedInstances.add( instance );
-        }
-
-        return this.initializePrelaunchSequence( claimedInstances );
     }
 
     protected static class DependencyBlockageIndex {
@@ -458,8 +430,7 @@ public class RavenInstanceScheduleImpetus implements InstanceScheduleImpetus {
         this.impelSchedulableInstances(
                 List.of(
                         TaskInstanceStatus.New,          TaskInstanceStatus.DependencyWait,
-                        TaskInstanceStatus.ResourceWait, TaskInstanceStatus.DepartureStandby,
-                        TaskInstanceStatus.ProcessCreating
+                        TaskInstanceStatus.ResourceWait, TaskInstanceStatus.DepartureStandby
                 ),
                 targetTime
         );
@@ -490,9 +461,7 @@ public class RavenInstanceScheduleImpetus implements InstanceScheduleImpetus {
                             TaskInstanceStatus.New,
                             TaskInstanceStatus.DependencyWait,
                             TaskInstanceStatus.ResourceWait,
-                            TaskInstanceStatus.DepartureStandby,
-                            TaskInstanceStatus.ProcessCreating,
-                            TaskInstanceStatus.ProcessStandby
+                            TaskInstanceStatus.DepartureStandby
                     ),
                     TaskInstanceStatus.Error,
                     TaskInstanceTransitionReason.ProcessCreationFailed,
@@ -542,7 +511,7 @@ public class RavenInstanceScheduleImpetus implements InstanceScheduleImpetus {
                 this.mTaskScheduler.taskDispatcher().pipeCreatePrepared( List.of( context ) );
             }
             catch ( Exception e ) {
-                this.markLaunchContextsDispatchFailed( List.of( context ), e );
+                this.log.error( "[TaskSchedulerLifecycle] Standby start needs reconciliation: {}", context.getTaskInstanceId(), e );
             }
         }
     }
@@ -633,14 +602,14 @@ public class RavenInstanceScheduleImpetus implements InstanceScheduleImpetus {
             return List.of();
         }
 
-        Set<String> instanceGuids = new HashSet<>();
+        Map<GUID, InstanceEntry> standbyInstances = new HashMap<>();
         for ( InstanceEntry entry : entries ) {
             if ( entry == null || entry.getGuid() == null ) {
                 continue;
             }
-            instanceGuids.add( entry.getGuid().toString() );
+            standbyInstances.put( entry.getGuid(), entry );
         }
-        if ( instanceGuids.isEmpty() ) {
+        if ( standbyInstances.isEmpty() ) {
             return List.of();
         }
 
@@ -656,7 +625,10 @@ public class RavenInstanceScheduleImpetus implements InstanceScheduleImpetus {
                 if ( contextEntry == null || contextEntry.getGuid() == null ) {
                     continue;
                 }
-                if ( !instanceGuids.contains( contextEntry.getGuid().toString() ) ) {
+                // A previous attempt may still have an affinity binding after its process exited.
+                InstanceEntry standby = standbyInstances.get( contextEntry.getGuid() );
+                if ( standby == null || standby.getSequenceCnt() != contextEntry.getSequenceCnt()
+                        || standby.getRetryCnt() != contextEntry.getRetryCnt() ) {
                     continue;
                 }
                 if ( context.getLaunchedProcess() == null ) {

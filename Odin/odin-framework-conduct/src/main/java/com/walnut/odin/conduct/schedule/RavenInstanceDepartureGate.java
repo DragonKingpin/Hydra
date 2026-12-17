@@ -36,6 +36,7 @@ import com.walnut.odin.task.mapper.InstanceExecMapper;
 import com.walnut.odin.task.source.RavenTaskMasterManipulator;
 import com.walnut.odin.task.source.ScheduleManipulator;
 import com.walnut.odin.task.launch.LaunchProvideTaskParam;
+import com.walnut.odin.conduct.schedule.launch.RavenTaskLaunchParamResolver;
 import com.walnut.odin.task.troll.GenericRavenTaskInstance;
 import com.walnut.odin.task.troll.LaunchFeature;
 
@@ -93,9 +94,6 @@ public class RavenInstanceDepartureGate implements InstanceDepartureGate {
         if ( status == TaskInstanceStatus.DepartureStandby ) {
             return TaskInstanceTransitionReason.DepartureReady;
         }
-        if ( status == TaskInstanceStatus.ProcessCreating ) {
-            return TaskInstanceTransitionReason.ProcessCreationClaim;
-        }
         return TaskInstanceTransitionReason.Manual;
     }
 
@@ -109,8 +107,9 @@ public class RavenInstanceDepartureGate implements InstanceDepartureGate {
             return;
         }
 
-        TaskInstanceTransitionResult result = this.mTaskInstanceLifecycleExaminer.transit(
-                instance.getGuid(), fromStatus, status, this.resolveTransitionReason( status )
+        TaskInstanceTransitionResult result = this.mTaskInstanceLifecycleExaminer.transitCurrentRetryWithRuntimeFields(
+                instance.getGuid(), instance.getSequenceCnt(), instance.getRetryCnt(), List.of( fromStatus ),
+                status, this.resolveTransitionReason( status ), null, null, null, null
         );
         if ( result.isSucceeded() ) {
             instance.setInstanceStatus( status );
@@ -180,7 +179,7 @@ public class RavenInstanceDepartureGate implements InstanceDepartureGate {
         }
 
         if ( status == TaskInstanceStatus.ProcessCreating ) {
-            checklist.setPreDepartureLastStatus( TaskInstanceStatus.ProcessCreating );
+            checklist.setInterceptedStatus( status );
             return checklist;
         }
 
@@ -193,6 +192,9 @@ public class RavenInstanceDepartureGate implements InstanceDepartureGate {
         Collection<DependencyBlockage> blockages = dependencyBlockageIndex.fetchBlockages( that.getGuid() );
         if ( blockages == null || blockages.isEmpty() ) {
             this.updateInstanceStatus( that, TaskInstanceStatus.ResourceWait );
+            if ( that.getInstanceStatus() != TaskInstanceStatus.ResourceWait ) {
+                checklist.setInterceptedStatus( status );
+            }
             checklist.setPreDepartureLastStatus( TaskInstanceStatus.ResourceWait );
             return checklist;
         }
@@ -225,6 +227,7 @@ public class RavenInstanceDepartureGate implements InstanceDepartureGate {
 
     protected Collection<TaskLaunchContext> initializePrelaunchSequence( Collection<InstanceEntry> fittedInstances ) {
         Collection<TaskLaunchContext> li = new ArrayList<>();
+        Map<GUID, LaunchProvideTaskParam> params = new RavenTaskLaunchParamResolver( this.mCentralizedTaskInstrument ).resolve( fittedInstances );
         for ( InstanceEntry fittedInstance : fittedInstances ) {
             RavenTaskInstance instance  = new GenericRavenTaskInstance( fittedInstance, this.mCentralizedTaskInstrument );
             String szInvalidCause = this.validateLaunchContextTask( instance );
@@ -238,7 +241,7 @@ public class RavenInstanceDepartureGate implements InstanceDepartureGate {
             if ( StringUtils.isNoneEmpty( szDesignatedProcessor ) ) {
                 launchFeature.withProcessorDesignated( szDesignatedProcessor );
             }
-            launchFeature = this.provideLaunchFeature( fittedInstance, launchFeature );
+            launchFeature = this.provideLaunchFeature( params.get( fittedInstance.getGuid() ), launchFeature );
             TaskLaunchContext launchContext = TaskLaunchContext.of( instance, launchFeature );
             if ( StringUtils.isNoneEmpty( fittedInstance.getAffinityProcessor() ) ) {
                 launchContext.setAffinityProcessorName( fittedInstance.getAffinityProcessor() );
@@ -249,9 +252,9 @@ public class RavenInstanceDepartureGate implements InstanceDepartureGate {
         return li;
     }
 
-    protected LaunchFeature provideLaunchFeature( InstanceEntry instance, LaunchFeature launchFeature ) {
+    protected LaunchFeature provideLaunchFeature( LaunchProvideTaskParam param, LaunchFeature launchFeature ) {
         return this.mTaskScheduler.taskLaunchFeatureProviderRegistry().apply(
-                LaunchProvideTaskParam.from( instance ),
+                param,
                 launchFeature
         );
     }
@@ -292,9 +295,7 @@ public class RavenInstanceDepartureGate implements InstanceDepartureGate {
                         TaskInstanceStatus.New,
                         TaskInstanceStatus.DependencyWait,
                         TaskInstanceStatus.ResourceWait,
-                        TaskInstanceStatus.DepartureStandby,
-                        TaskInstanceStatus.ProcessCreating,
-                        TaskInstanceStatus.ProcessStandby
+                        TaskInstanceStatus.DepartureStandby
                 ),
                 TaskInstanceStatus.Error,
                 TaskInstanceTransitionReason.ProcessCreationFailed,
@@ -345,7 +346,9 @@ public class RavenInstanceDepartureGate implements InstanceDepartureGate {
         Collection<InstanceEntry> fittedInstances = context.getFittedInstances();
         for ( InstanceEntry fittedInstance : fittedInstances ) {
             this.updateInstanceStatus( fittedInstance, TaskInstanceStatus.DepartureStandby );
-            departureStandbyInstances.add( fittedInstance );
+            if ( fittedInstance.getInstanceStatus() == TaskInstanceStatus.DepartureStandby ) {
+                departureStandbyInstances.add( fittedInstance );
+            }
         }
 
         result.getDiscardedInstances().addAll( context.getDiscardedInstances() );
@@ -417,9 +420,7 @@ public class RavenInstanceDepartureGate implements InstanceDepartureGate {
                             TaskInstanceStatus.New,
                             TaskInstanceStatus.DependencyWait,
                             TaskInstanceStatus.ResourceWait,
-                            TaskInstanceStatus.DepartureStandby,
-                            TaskInstanceStatus.ProcessCreating,
-                            TaskInstanceStatus.ProcessStandby
+                            TaskInstanceStatus.DepartureStandby
                     ),
                     TaskInstanceStatus.Finished,
                     TaskInstanceTransitionReason.ProcessSucceeded,
@@ -468,27 +469,11 @@ public class RavenInstanceDepartureGate implements InstanceDepartureGate {
         if ( departureStandbyInstances == null || departureStandbyInstances.isEmpty() ) {
             return List.of();
         }
-
-        Collection<InstanceEntry> claimedInstances = new ArrayList<>();
+        // The consumer claims the attempt only after a processor has accepted it.
         for ( InstanceEntry instance : departureStandbyInstances ) {
-            TaskInstanceTransitionResult transition = this.mTaskInstanceLifecycleExaminer.transitWithScheduleTime(
-                    instance.getGuid(),
-                    TaskInstanceStatus.DepartureStandby,
-                    TaskInstanceStatus.ProcessCreating,
-                    TaskInstanceTransitionReason.ProcessCreationClaim,
-                    scheduleTime
-            );
-            if ( !transition.isSucceeded() ) {
-                continue;
-            }
-
             instance.setScheduleTime( scheduleTime );
-            instance.setInstanceStatus( TaskInstanceStatus.ProcessCreating );
-            claimedInstances.add( instance );
         }
-
-        result.getClaimedInstances().addAll( claimedInstances );
-        return this.initializePrelaunchSequence( claimedInstances );
+        return this.initializePrelaunchSequence( departureStandbyInstances );
     }
 
     @Override
@@ -507,7 +492,6 @@ public class RavenInstanceDepartureGate implements InstanceDepartureGate {
         DependencyBlockageIndex dependencyBlockageIndex = this.fetchDependencyBlockageIndex( instances );
         Collection<InstanceEntry> resourceWaitInstances = result.getResourceWaitInstances();
         Collection<InstanceEntry> departureStandbyInstances = result.getDepartureStandbyInstances();
-        Collection<InstanceEntry> processCreatingInstances = new ArrayList<>();
 
         for ( InstanceEntry entry : instances ) {
             DepartureChecklist checklist = this.prelaunch_check_instance( entry, dependencyBlockageIndex );
@@ -523,21 +507,16 @@ public class RavenInstanceDepartureGate implements InstanceDepartureGate {
             else if ( lastStatus == TaskInstanceStatus.DepartureStandby ) {
                 departureStandbyInstances.add( entry );
             }
-            else if ( lastStatus == TaskInstanceStatus.ProcessCreating ) {
-                processCreatingInstances.add( entry );
-            }
         }
 
         this.finishDryRunInstances( this.drainDryRunInstances( resourceWaitInstances ), scheduleTime );
         this.finishDryRunInstances( this.drainDryRunInstances( departureStandbyInstances ), scheduleTime );
-        this.finishDryRunInstances( this.drainDryRunInstances( processCreatingInstances ), scheduleTime );
 
         this.fitResourceWaitInstances( resourceWaitInstances, departureStandbyInstances, result );
         this.finishDryRunInstances( this.drainDryRunInstances( departureStandbyInstances ), scheduleTime );
         result.getLaunchContexts().addAll(
                 this.prepareDepartureLaunchContexts( departureStandbyInstances, scheduleTime, result )
         );
-        result.getLaunchContexts().addAll( this.initializePrelaunchSequence( processCreatingInstances ) );
         return result;
     }
 

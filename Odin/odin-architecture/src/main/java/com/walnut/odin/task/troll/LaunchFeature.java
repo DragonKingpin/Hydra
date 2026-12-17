@@ -1,6 +1,8 @@
 package com.walnut.odin.task.troll;
 
 import java.net.URI;
+import java.util.function.Consumer;
+import com.pinecone.hydra.task.kom.instance.InstanceEntry;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -10,6 +12,7 @@ import com.pinecone.framework.system.prototype.Pinenut;
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.hydra.proc.UProcess;
 import com.pinecone.hydra.proc.event.ProcessEventHandler;
+import com.walnut.odin.task.TaskInstantiationScenario;
 
 public class LaunchFeature implements Pinenut {
 
@@ -38,6 +41,53 @@ public class LaunchFeature implements Pinenut {
     private boolean businessTimeVisible = true;
 
     private String instanceNameQualifier;
+
+    private transient Consumer<InstanceEntry> mInstanceWriter;
+    private TaskInstantiationScenario mInstantiationScenario;
+    private transient String mszExecutedProcessor;
+    private transient boolean mbStartIssued;
+
+    public String getExecutedProcessor() {
+        return this.mszExecutedProcessor;
+    }
+
+    public void setExecutedProcessor( String szProcessor ) {
+        this.mszExecutedProcessor = szProcessor;
+    }
+
+    public synchronized boolean claimStart() {
+        if ( this.mbStartIssued ) {
+            return false;
+        }
+        this.mbStartIssued = true;
+        return true;
+    }
+
+    public TaskInstantiationScenario getInstantiationScenario() {
+        if ( this.mInstantiationScenario == null ) {
+            return TaskInstantiationScenario.PRODUCTION;
+        }
+        return this.mInstantiationScenario;
+    }
+
+    public LaunchFeature withInstantiationScenario( TaskInstantiationScenario scenario ) {
+        if ( scenario == null ) {
+            throw new IllegalArgumentException( "Instantiation scenario is required." );
+        }
+        if ( this.mInstantiationScenario != null && this.mInstantiationScenario != scenario ) {
+            throw new IllegalStateException( "Conflicting instance creation scenarios." );
+        }
+        this.mInstantiationScenario = scenario;
+        return this;
+    }
+
+    public void setInstanceWriter( Consumer<InstanceEntry> writer ) {
+        this.mInstanceWriter = writer;
+    }
+
+    public Consumer<InstanceEntry> getInstanceWriter() {
+        return this.mInstanceWriter;
+    }
 
     public LaunchFeature() {
         this.bizTimeEpoch = LocalDateTime.now().minusDays( 1 ); // dtm
@@ -100,6 +150,10 @@ public class LaunchFeature implements Pinenut {
     public LaunchFeature mergeLaunchOptions( LaunchFeature that ) {
         if ( that == null ) {
             return this;
+        }
+
+        if ( that.mInstantiationScenario != null ) {
+            this.withInstantiationScenario( that.mInstantiationScenario );
         }
 
         this.allowAsymmetricImage = that.isAllowAsymmetricImage();

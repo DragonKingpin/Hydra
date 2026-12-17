@@ -8,6 +8,8 @@ import java.util.Map;
 import java.util.PriorityQueue;
 
 import com.walnut.odin.task.troll.LaunchFeature;
+import com.walnut.odin.dispatch.selection.ProcessorSelectionCandidate;
+import com.walnut.odin.dispatch.selection.ProcessorSelector;
 
 public class AdaptiveCapacityDispatchStrategy implements DispatchStrategy {
 
@@ -15,12 +17,15 @@ public class AdaptiveCapacityDispatchStrategy implements DispatchStrategy {
 
     protected final int mnHeapThreshold;
 
-    protected static class ProcessorSlot {
+    protected final ProcessorSelector mProcessorSelector = new ProcessorSelector();
+
+    protected static class ProcessorSlot extends ProcessorSelectionCandidate {
 
         protected TaskExecutionProcessor mProcessor;
         protected int                    mnRemaining;
 
         protected ProcessorSlot( TaskExecutionProcessor processor, int nRemaining ) {
+            super( processor.getName(), processor.getExecCaps(), processor.isExclusive(), processor.getPriority() );
             this.mProcessor   = processor;
             this.mnRemaining  = nRemaining;
         }
@@ -48,7 +53,7 @@ public class AdaptiveCapacityDispatchStrategy implements DispatchStrategy {
             }
 
             int nPending = processor.getTaskExecutionQueue().pendingCapacity();
-            if ( nPending <= 0 ) {
+            if ( nPending <= 0 && !bIncludeExclusive ) {
                 continue;
             }
             ProcessorSlot slot = new ProcessorSlot( processor, nPending );
@@ -103,9 +108,8 @@ public class AdaptiveCapacityDispatchStrategy implements DispatchStrategy {
 
             if ( slot.mnRemaining <= 0 ) {
                 if ( bStrong ) {
-                    throw new TaskDispatchException(
-                            "Designated processor `" + szTarget + "` capacity exceeded."
-                    );
+                    // A known but full processor is still eligible on the next pulse.
+                    continue;
                 }
                 remaining.add( context );
                 continue;
@@ -247,18 +251,14 @@ public class AdaptiveCapacityDispatchStrategy implements DispatchStrategy {
             return Integer.compare( b.mnRemaining, a.mnRemaining );
         }
 
-        if ( a.mProcessor.getPriority() != b.mProcessor.getPriority() ) {
-            return Integer.compare( b.mProcessor.getPriority(), a.mProcessor.getPriority() );
-        }
-
-        return a.mProcessor.getName().compareTo( b.mProcessor.getName() );
+        return this.mProcessorSelector.compareCandidates( a, b );
     }
 
     protected boolean canRun( ProcessorSlot slot, TaskLaunchContext context ) {
         if ( slot == null || slot.mProcessor == null || context == null ) {
             return false;
         }
-        return ExecutionArchitects.canRun( slot.mProcessor.getExecCaps(), this.getExecArch( context ) );
+        return this.mProcessorSelector.canRun( slot, this.getExecArch( context ) );
     }
 
     protected String getExecArch( TaskLaunchContext context ) {

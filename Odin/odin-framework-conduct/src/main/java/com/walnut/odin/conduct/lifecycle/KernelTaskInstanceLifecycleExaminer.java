@@ -2,15 +2,21 @@ package com.walnut.odin.conduct.lifecycle;
 
 import java.time.LocalDateTime;
 import java.util.Collection;
-
+import java.util.List;
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.framework.util.id.GuidAllocator;
+import com.pinecone.hydra.task.TaskInstanceExecState;
 import com.pinecone.hydra.task.TaskInstanceStatus;
+import com.pinecone.hydra.task.ibatis.InstanceNodeMapper;
 import com.pinecone.hydra.task.kom.instance.InstanceEntry;
 import com.pinecone.hydra.task.kom.instance.InstanceInstrument;
 import com.walnut.odin.conduct.entity.GenericInstanceEvent;
+import com.walnut.odin.conduct.entity.GenericInstanceExec;
 import com.walnut.odin.conduct.entity.InstanceEvent;
+import com.walnut.odin.conduct.entity.InstanceExec;
+import com.walnut.odin.mapper.transaction.OdinMappingTransaction;
 import com.walnut.odin.task.mapper.InstanceEventMapper;
+import com.walnut.odin.task.mapper.InstanceExecMapper;
 
 public class KernelTaskInstanceLifecycleExaminer implements TaskInstanceLifecycleExaminer {
 
@@ -18,14 +24,108 @@ public class KernelTaskInstanceLifecycleExaminer implements TaskInstanceLifecycl
     protected InstanceEventMapper mInstanceEventMapper;
     protected GuidAllocator mGuidAllocator;
     protected TaskInstanceEventHookRegistry mEventHookRegistry;
+    protected final OdinMappingTransaction mTransaction;
+
+    public KernelTaskInstanceLifecycleExaminer( InstanceInstrument instanceInstrument, InstanceEventMapper instanceEventMapper ) {
+        this( instanceInstrument, instanceEventMapper, null );
+    }
 
     public KernelTaskInstanceLifecycleExaminer(
-            InstanceInstrument instanceInstrument, InstanceEventMapper instanceEventMapper
+            InstanceInstrument instanceInstrument, InstanceEventMapper instanceEventMapper, OdinMappingTransaction transaction
     ) {
+        this.mTransaction = transaction;
         this.mInstanceInstrument = instanceInstrument;
         this.mInstanceEventMapper = instanceEventMapper;
         this.mGuidAllocator = instanceInstrument.getTaskInstrument().getGuidAllocator();
         this.mEventHookRegistry = new KernelTaskInstanceEventHookRegistry();
+    }
+
+    @Override
+    public boolean claimProcessCreation( InstanceEntry entry, boolean bDirect ) {
+        TaskInstanceStatus from = TaskInstanceStatus.DepartureStandby;
+        if ( bDirect ) {
+            from = TaskInstanceStatus.New;
+        }
+        return this.advanceCreation( entry, from, TaskInstanceStatus.ProcessCreating,
+                TaskInstanceTransitionReason.ProcessCreationClaim, null, null );
+    }
+
+    @Override
+    public boolean bindCreatedProcess( InstanceEntry entry, GUID pid, String szProcessor ) {
+        if ( pid == null || szProcessor == null || szProcessor.isBlank() ) {
+            throw new IllegalArgumentException( "Missing process identity." );
+        }
+        return this.advanceCreation( entry, TaskInstanceStatus.ProcessCreating, TaskInstanceStatus.ProcessStandby,
+                TaskInstanceTransitionReason.ProcessCreated, pid, szProcessor );
+    }
+
+    protected boolean advanceCreation(
+            InstanceEntry entry, TaskInstanceStatus from, TaskInstanceStatus to, TaskInstanceTransitionReason reason,
+            GUID pid, String szProcessor
+    ) {
+        TaskInstanceTransition transition = TaskInstanceTransition.of( entry.getGuid(), from, to, reason );
+        int nSequence = entry.getSequenceCnt();
+        int nRetry    = entry.getRetryCnt();
+        GUID guid     = entry.getGuid();
+        // Lock the instance first. An invalid execution row must roll back the transition as well.
+        if ( this.mTransaction == null ) {
+            throw new IllegalStateException( "Process creation requires the task master transaction." );
+        }
+        boolean bAdvanced = this.mTransaction.required( scope -> {
+            InstanceNodeMapper nodes = scope.mapper( InstanceNodeMapper.class );
+            int nRows = nodes.transitStatusInMonotonicWithFieldsGuarded(
+                    guid, nSequence, nRetry, List.of( from ), to, entry.getScheduleTime(), null, null, null, null
+            );
+            if ( nRows == 0 ) {
+                return false;
+            }
+            if ( nRows != 1 ) {
+                throw new IllegalStateException( "Non-unique task instance: " + guid );
+            }
+            InstanceExecMapper execs = scope.mapper( InstanceExecMapper.class );
+            if ( pid == null ) {
+                InstanceExec exec = execs.lockAttempt( guid, nSequence, nRetry );
+                if ( exec == null && from == TaskInstanceStatus.New ) {
+                    exec = this.directExecution( entry );
+                    execs.insert( exec );
+                }
+                if ( exec == null || exec.getProcessGuid() != null || !TaskInstanceExecState.Submitted.getName().equals( exec.getExecState() ) ) {
+                    throw new IllegalStateException( "Execution is missing, bound or no longer submitted: " + guid );
+                }
+            }
+            else {
+                int nBound = execs.bindProcessIfAbsent( guid, nSequence, nRetry, szProcessor, pid, entry.getImagePath(), LocalDateTime.now() );
+                if ( nBound != 1 ) {
+                    throw new IllegalStateException( "Process binding conflict: " + guid + ", PID: " + pid );
+                }
+                execs.updateBoundImage( guid, nSequence, nRetry, entry.getImagePath() );
+            }
+            scope.mapper( InstanceEventMapper.class ).insert( this.buildInstanceEvent( entry, reason, to.getName(), "{}" ) );
+            return true;
+        } );
+        if ( bAdvanced ) {
+            entry.setInstanceStatus( to );
+            this.mEventHookRegistry.dispatch( TaskInstanceTransitionResult.of( transition, 1 ) );
+        }
+        return bAdvanced;
+    }
+
+    protected InstanceExec directExecution( InstanceEntry entry ) {
+        InstanceExec exec = new GenericInstanceExec();
+        exec.setTaskGuid( entry.getTaskGuid() );
+        exec.setInstanceGuid( entry.getGuid() );
+        exec.setTaskName( entry.getTaskName() );
+        exec.setInstanceName( entry.getInstanceName() );
+        exec.setProcessorQueue( "default" );
+        exec.setClusterName( "local_cluster" );
+        exec.setAffinityProcessor( entry.getAffinityProcessor() );
+        exec.setDesignatedProcessor( entry.getDesignatedProcessor() );
+        exec.setImagePath( entry.getImagePath() );
+        exec.setExecState( TaskInstanceExecState.Submitted.getName() );
+        exec.setSequenceCnt( entry.getSequenceCnt() );
+        exec.setCurrentRetryNumber( entry.getRetryCnt() );
+        exec.setRetryTimes( entry.getRetryTimes() );
+        return exec;
     }
 
     @Override

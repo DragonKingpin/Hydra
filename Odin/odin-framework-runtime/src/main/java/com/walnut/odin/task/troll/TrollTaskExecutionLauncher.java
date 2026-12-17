@@ -4,6 +4,8 @@ import java.net.URI;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,6 +31,7 @@ import com.pinecone.hydra.task.TaskInstanceStatus;
 import com.pinecone.hydra.task.kom.instance.InstanceEntry;
 import com.pinecone.hydra.task.kom.instance.InstanceInstrument;
 import com.pinecone.hydra.task.marshal.TaskScheduleCycle;
+import com.walnut.odin.conduct.entity.InstanceExec;
 import com.walnut.odin.conduct.CollectiveTaskRegiment;
 import com.walnut.odin.conduct.lifecycle.TaskInstanceLifecycleExaminer;
 import com.walnut.odin.conduct.lifecycle.TaskInstanceTransitionReason;
@@ -45,6 +48,7 @@ import com.walnut.odin.proc.server.RemoteProcessManagerServer;
 import com.walnut.odin.task.CentralizedTaskInstrument;
 import com.walnut.odin.task.RavenTaskConfig;
 import com.walnut.odin.task.RavenTaskInstance;
+import com.walnut.odin.task.TaskInstantiationScenario;
 import com.walnut.odin.task.audit.InstanceExecAuditPayloads;
 import com.walnut.odin.task.mapper.InstanceExecAuditMapper;
 import com.walnut.odin.task.mapper.InstanceExecMapper;
@@ -224,7 +228,12 @@ public class TrollTaskExecutionLauncher implements TaskExecutionLauncher, Slf4jT
             String szInstanceName = this.evalInstanceName( instance, attemptTime, feature );
             entry.setInstanceName( szInstanceName );
             try {
-                this.mTaskInstrument.getInstanceInstrument().addInstance( entry );
+                if ( feature.getInstanceWriter() == null ) {
+                    this.mTaskInstrument.getInstanceInstrument().addInstance( entry );
+                }
+                else {
+                    feature.getInstanceWriter().accept( entry );
+                }
                 if ( i > 0 ) {
                     this.getLogger().warn(
                             "[TaskLaunchSequence] [InstanceNameCollision] "
@@ -419,29 +428,46 @@ public class TrollTaskExecutionLauncher implements TaskExecutionLauncher, Slf4jT
         return value.substring( 0, Math.max( 0, maxLength ) );
     }
 
-    protected void afterProcessCreated( RavenTaskInstance instance, UProcess process ) throws MetaPersistenceException {
-        if ( process == null ) {
-            this.markProcessCreationFailed( instance, LaunchErrorCauses.ProcessCreationFailure );
-            return;
-        }
-
+    protected boolean afterProcessCreated( RavenTaskInstance instance, UProcess process, LaunchFeature feature ) {
         InstanceEntry entry = instance.getInstanceEntry();
-        instance.update();
-        this.updateExecutionState( instance, TaskInstanceExecState.Submitted, LocalDateTime.now(), null, null );
-
-        TaskInstanceTransitionResult result = this.transitCurrentRetryWithRuntimeFields(
-                instance,
-                List.of( TaskInstanceStatus.ProcessCreating, TaskInstanceStatus.New, TaskInstanceStatus.DepartureStandby ),
-                TaskInstanceStatus.ProcessStandby,
-                TaskInstanceTransitionReason.ProcessCreated,
-                null,
-                null,
-                null,
-                null
-        );
-        if ( result.isSucceeded() ) {
-            entry.setInstanceStatus( TaskInstanceStatus.ProcessStandby );
+        GUID pid = process.getPID();
+        String szProcessor = feature.getExecutedProcessor();
+        try {
+            if ( this.mTaskInstanceLifecycleExaminer.bindCreatedProcess( entry, pid, szProcessor ) ) {
+                return true;
+            }
         }
+        catch ( RuntimeException e ) {
+            this.mLogger.error( "[ProcessBinding] Commit uncertain for instance {}, PID {}", entry.getGuid(), pid, e );
+        }
+
+        // Read back on a new session. Never destroy a handle when the commit outcome is unknown.
+        InstanceExec exec = this.currentExecution( entry );
+        if ( exec != null && pid.equals( exec.getProcessGuid() ) && szProcessor.equals( exec.getExecutedProcessor() ) ) {
+            return true;
+        }
+        this.mLogger.warn( "[ProcessBinding] Start suppressed for instance {}, PID {}", entry.getGuid(), pid );
+        if ( exec != null && exec.getProcessGuid() != null && !pid.equals( exec.getProcessGuid() ) ) {
+            process.kill();
+        }
+        return false;
+    }
+
+    protected InstanceExec currentExecution( InstanceEntry entry ) {
+        return this.mInstanceExecMapper.queryByInstanceGuidAndRetry( entry.getGuid(), entry.getSequenceCnt(), entry.getRetryCnt() );
+    }
+
+    protected boolean canStart( RavenTaskInstance instance, UProcess process, LaunchFeature feature ) {
+        InstanceEntry entry = instance.getInstanceEntry();
+        InstanceEntry current = this.mInstanceInstrument.getInstanceEntry( entry.getGuid() );
+        if ( current == null || current.getInstanceStatus() != TaskInstanceStatus.ProcessStandby
+                || current.getSequenceCnt() != entry.getSequenceCnt() || current.getRetryCnt() != entry.getRetryCnt() ) {
+            return false;
+        }
+        InstanceExec exec = this.currentExecution( entry );
+        return exec != null && process.getPID().equals( exec.getProcessGuid() )
+                && TaskInstanceExecState.Submitted.getName().equals( exec.getExecState() )
+                && feature.getExecutedProcessor().equals( exec.getExecutedProcessor() ) && feature.claimStart();
     }
 
     protected void markProcessCreationFailed( RavenTaskInstance instance, String szCause ) {
@@ -456,7 +482,7 @@ public class TrollTaskExecutionLauncher implements TaskExecutionLauncher, Slf4jT
         this.updateExecutionState( instance, TaskInstanceExecState.Fail, null, null, now );
         TaskInstanceTransitionResult result = this.transitCurrentRetryWithRuntimeFields(
                 instance,
-                List.of( TaskInstanceStatus.ProcessCreating, TaskInstanceStatus.New, TaskInstanceStatus.DepartureStandby ),
+                List.of( TaskInstanceStatus.ProcessCreating ),
                 TaskInstanceStatus.Error,
                 TaskInstanceTransitionReason.ProcessCreationFailed,
                 null,
@@ -470,18 +496,6 @@ public class TrollTaskExecutionLauncher implements TaskExecutionLauncher, Slf4jT
             entry.setLastEndTime( now );
             entry.setFinishTime( now );
         }
-    }
-
-    protected void markProcessCreationFailedIfNecessary( RavenTaskInstance instance, Exception cause ) {
-        if ( instance.getInstanceEntry().getInstanceStatus() == TaskInstanceStatus.Error ) {
-            return;
-        }
-
-        String szCause = cause.getMessage();
-        if ( szCause == null ) {
-            szCause = cause.getClass().getName();
-        }
-        this.markProcessCreationFailed( instance, szCause );
     }
 
     protected URI evalImageURI( RavenTaskInstance instance, LaunchFeature feature ) {
@@ -503,19 +517,6 @@ public class TrollTaskExecutionLauncher implements TaskExecutionLauncher, Slf4jT
         return process;
     }
 
-    protected void recordExecutionImage( RavenTaskInstance instance, URI imageURI ) {
-        if ( imageURI == null ) {
-            return;
-        }
-
-        String szImagePath = imageURI.toString();
-        InstanceEntry entry = instance.getInstanceEntry();
-        entry.setImagePath( szImagePath );
-        this.mInstanceExecMapper.updateImagePathByInstanceGuidAndRetry(
-                entry.getGuid(), entry.getSequenceCnt(), entry.getRetryCnt(), szImagePath
-        );
-    }
-
     protected RemoteImageResolutionMode evalRemoteImageResolutionMode( LaunchFeature feature ) {
         if ( feature != null && feature.isAllowAsymmetricImage() ) {
             return RemoteImageResolutionMode.REMOTE_CLIENT_IMAGE;
@@ -525,174 +526,117 @@ public class TrollTaskExecutionLauncher implements TaskExecutionLauncher, Slf4jT
 
     @Override
     public UProcess createLocally( RavenTaskInstance instance, LaunchFeature feature ) throws InstanceLaunchException {
-        try {
-            this.initializeInstance( instance, feature );
-            URI imageURI = this.evalImageURI( instance, feature );
-            ImageLoader imageLoader = this.mProcessManager.getImageLoader();
-            ExecutionImage image;
-            UProcess process = null;
-            if ( imageLoader instanceof URLImageLoader ) {
-                URLImageLoader urlImageLoader = (URLImageLoader) imageLoader;
-                image = urlImageLoader.queryExecutionImage( imageURI );
-            }
-            else {
-                image = imageLoader.queryExecutionImage( imageURI.getPath() );
-            }
-
-            if ( image == null ) {
-                instance.getInstanceEntry().setErrorCause( LaunchErrorCauses.NoSuchImage );
-                this.markProcessCreationFailed( instance, LaunchErrorCauses.NoSuchImage );
-                throw new InstanceLaunchException( LaunchErrorCauses.NoSuchImage );
-            }
-            else {
-                instance.getInstanceEntry().setImagePath( imageURI.toString() );
-                this.mLogger.info( "[TaskLaunchSequence] [LocalProcessAnchored] (Process: `{}`) <Standby>", imageURI );
-                process = this.mProcessManager.createLocalHostedProcessPrototypically(
-                        image, feature.getParentProcess(), feature.getStartupArgs(), feature.getContextEnvironmentVars()
-                );
-            }
-
-            if ( process == null ) {
-                instance.getInstanceEntry().setErrorCause( LaunchErrorCauses.LocalProcessCreationFailure );
-                this.markProcessCreationFailed( instance, LaunchErrorCauses.LocalProcessCreationFailure );
-                throw new InstanceLaunchException( LaunchErrorCauses.LocalProcessCreationFailure );
-            }
-
-            this.prepareProcessHandle( process, feature );
-            this.afterProcessCreated( instance, process );
-            return process;
-        }
-        catch ( Exception e ) {
-            this.markProcessCreationFailedIfNecessary( instance, e );
-            throw new InstanceLaunchException( e );
-        }
+        this.initializeInstance( instance, feature );
+        return this.createProcess( instance, feature, true, true, 0L );
     }
 
     @Override
     public UProcess createPreparedLocally( RavenTaskInstance instance, LaunchFeature feature ) throws InstanceLaunchException {
-        try {
-            URI imageURI = this.evalImageURI( instance, feature );
-            ImageLoader imageLoader = this.mProcessManager.getImageLoader();
-            ExecutionImage image;
-            UProcess process = null;
-            if ( imageLoader instanceof URLImageLoader ) {
-                URLImageLoader urlImageLoader = (URLImageLoader) imageLoader;
-                image = urlImageLoader.queryExecutionImage( imageURI );
-            }
-            else {
-                image = imageLoader.queryExecutionImage( imageURI.getPath() );
-            }
-
-            if ( image == null ) {
-                instance.getInstanceEntry().setErrorCause( LaunchErrorCauses.NoSuchImage );
-                this.markProcessCreationFailed( instance, LaunchErrorCauses.NoSuchImage );
-                throw new InstanceLaunchException( LaunchErrorCauses.NoSuchImage );
-            }
-            else {
-                this.recordExecutionImage( instance, imageURI );
-                this.mLogger.info( "[TaskLaunchSequence] [PreparedLocalProcessAnchored] (Process: `{}`) <Standby>", imageURI );
-                process = this.mProcessManager.createLocalHostedProcessPrototypically(
-                        image, feature.getParentProcess(), feature.getStartupArgs(), feature.getContextEnvironmentVars()
-                );
-            }
-
-            if ( process == null ) {
-                instance.getInstanceEntry().setErrorCause( LaunchErrorCauses.LocalProcessCreationFailure );
-                this.markProcessCreationFailed( instance, LaunchErrorCauses.LocalProcessCreationFailure );
-                throw new InstanceLaunchException( LaunchErrorCauses.LocalProcessCreationFailure );
-            }
-
-            this.prepareProcessHandle( process, feature );
-            this.afterProcessCreated( instance, process );
-            return process;
-        }
-        catch ( Exception e ) {
-            this.markProcessCreationFailedIfNecessary( instance, e );
-            throw new InstanceLaunchException( e );
-        }
+        return this.createProcess( instance, feature, false, true, 0L );
     }
 
     @Override
     public UProcess createRemotely( RavenTaskInstance instance, long pmClientId, LaunchFeature feature ) throws InstanceLaunchException {
-        try {
-            this.initializeInstance( instance, feature );
-            URI imageURI = this.evalImageURI( instance, feature );
-            RemoteProcess process = null;
-
-            GUID parentPid = null;
-            if ( feature.getParentProcess() != null ) {
-                parentPid = feature.getParentProcess().getPID();
-            }
-            else if ( feature.getParentPid() != null ) {
-                parentPid = feature.getParentPid();
-            }
-
-            instance.getInstanceEntry().setImagePath( imageURI.toString() );
-            this.mLogger.info( "[TaskLaunchSequence] [RemoteProcessAnchored] (Process: `{}`, DestinationDeployClient: `{}`) <Standby>", imageURI, pmClientId );
-            RemoteProcessCreationContext context = RemoteProcessCreationContext.of(
-                    imageURI, parentPid, feature.getStartupArgs(), feature.getContextEnvironmentVars()
-            ).withImageResolutionMode( this.evalRemoteImageResolutionMode( feature ) );
-            RemoteProcessManagerServer.RemoteCreationResult result = this.mRemoteProcessManagerServer.createRemoteUProcess(
-                    pmClientId, context
-            );
-            RemoteVitalizationResponse response = result == null ? null : result.getResponse();
-            process = result == null ? null : result.getProcess();
-            if ( response == null || response.getStatus() != RemoteVitalizationStatus.New.getCode() || process == null ) {
-                String failureCause = this.describeRemoteProcessCreationFailure( result, imageURI );
-                instance.getInstanceEntry().setErrorCause( failureCause );
-                this.markProcessCreationFailed( instance, failureCause );
-                throw new InstanceLaunchException( failureCause );
-            }
-
-            this.prepareProcessHandle( process, feature );
-            this.afterProcessCreated( instance, process );
-            return process;
-        }
-        catch ( Exception e ) {
-            this.markProcessCreationFailedIfNecessary( instance, e );
-            throw new InstanceLaunchException( e );
-        }
+        this.initializeInstance( instance, feature );
+        return this.createProcess( instance, feature, true, false, pmClientId );
     }
 
     @Override
     public UProcess createPreparedRemotely( RavenTaskInstance instance, long pmClientId, LaunchFeature feature ) throws InstanceLaunchException {
+        return this.createProcess( instance, feature, false, false, pmClientId );
+    }
+
+    protected UProcess createProcess(
+            RavenTaskInstance instance, LaunchFeature feature, boolean bDirect, boolean bLocal, long pmClientId
+    ) throws InstanceLaunchException {
+        InstanceEntry entry = instance.getInstanceEntry();
+        if ( feature.getExecutedProcessor() == null || feature.getExecutedProcessor().isBlank() ) {
+            throw new InstanceLaunchException( "No execution processor selected." );
+        }
+        if ( !this.mTaskInstanceLifecycleExaminer.claimProcessCreation( entry, bDirect ) ) {
+            this.mLogger.info( "[ProcessCreationClaim] Skipped stale or claimed attempt {}/{}/{}",
+                    entry.getGuid(), entry.getSequenceCnt(), entry.getRetryCnt() );
+            return null;
+        }
+
+        boolean bCreateIssued = false;
         try {
             URI imageURI = this.evalImageURI( instance, feature );
-            RemoteProcess process = null;
-
-            GUID parentPid = null;
-            if ( feature.getParentProcess() != null ) {
-                parentPid = feature.getParentProcess().getPID();
+            entry.setImagePath( imageURI.toString() );
+            Map<String, String> environment = this.executionEnvironment( feature );
+            UProcess process;
+            if ( bLocal ) {
+                ImageLoader loader = this.mProcessManager.getImageLoader();
+                ExecutionImage image;
+                if ( loader instanceof URLImageLoader ) {
+                    image = ( (URLImageLoader) loader ).queryExecutionImage( imageURI );
+                }
+                else {
+                    image = loader.queryExecutionImage( imageURI.getPath() );
+                }
+                if ( image == null ) {
+                    throw new InstanceLaunchException( LaunchErrorCauses.NoSuchImage );
+                }
+                bCreateIssued = true;
+                process = this.mProcessManager.createLocalHostedProcessPrototypically(
+                        image, feature.getParentProcess(), feature.getStartupArgs(), environment
+                );
+                if ( process == null ) {
+                    bCreateIssued = false;
+                    throw new InstanceLaunchException( LaunchErrorCauses.LocalProcessCreationFailure );
+                }
             }
-            else if ( feature.getParentPid() != null ) {
-                parentPid = feature.getParentPid();
+            else {
+                GUID parentPid = feature.getParentPid();
+                if ( feature.getParentProcess() != null ) {
+                    parentPid = feature.getParentProcess().getPID();
+                }
+                RemoteProcessCreationContext context = RemoteProcessCreationContext.of(
+                        imageURI, parentPid, feature.getStartupArgs(), environment
+                ).withImageResolutionMode( this.evalRemoteImageResolutionMode( feature ) );
+                this.mLogger.info( "[ProcessCreationClaim] Create {}/{}/{} on {}", entry.getGuid(),
+                        entry.getSequenceCnt(), entry.getRetryCnt(), feature.getExecutedProcessor() );
+                bCreateIssued = true;
+                RemoteProcessManagerServer.RemoteCreationResult result = this.mRemoteProcessManagerServer.createRemoteUProcess( pmClientId, context );
+                if ( result == null || result.getResponse() == null || result.getProcess() == null
+                        || result.getResponse().getStatus() != RemoteVitalizationStatus.New.getCode() ) {
+                    if ( result != null && result.getResponse() != null && result.getProcess() == null ) {
+                        int nStatus = result.getResponse().getStatus();
+                        // A missing transport reply is also represented as Error. Only explicit refusals are retryable.
+                        bCreateIssued = nStatus != RemoteVitalizationStatus.NoImage.getCode()
+                                && nStatus != RemoteVitalizationStatus.AuthorityDenial.getCode();
+                    }
+                    throw new InstanceLaunchException( this.describeRemoteProcessCreationFailure( result, imageURI ) );
+                }
+                process = result.getProcess();
             }
-
-            this.recordExecutionImage( instance, imageURI );
-            this.mLogger.info( "[TaskLaunchSequence] [PreparedRemoteProcessAnchored] (Process: `{}`, DestinationDeployClient: `{}`) <Standby>", imageURI, pmClientId );
-            RemoteProcessCreationContext context = RemoteProcessCreationContext.of(
-                    imageURI, parentPid, feature.getStartupArgs(), feature.getContextEnvironmentVars()
-            ).withImageResolutionMode( this.evalRemoteImageResolutionMode( feature ) );
-            RemoteProcessManagerServer.RemoteCreationResult result = this.mRemoteProcessManagerServer.createRemoteUProcess(
-                    pmClientId, context
-            );
-            RemoteVitalizationResponse response = result == null ? null : result.getResponse();
-            process = result == null ? null : result.getProcess();
-            if ( response == null || response.getStatus() != RemoteVitalizationStatus.New.getCode() || process == null ) {
-                String failureCause = this.describeRemoteProcessCreationFailure( result, imageURI );
-                instance.getInstanceEntry().setErrorCause( failureCause );
-                this.markProcessCreationFailed( instance, failureCause );
-                throw new InstanceLaunchException( failureCause );
+            if ( !this.afterProcessCreated( instance, process, feature ) ) {
+                return null;
             }
-
-            this.prepareProcessHandle( process, feature );
-            this.afterProcessCreated( instance, process );
-            return process;
+            return this.prepareProcessHandle( process, feature );
         }
         catch ( Exception e ) {
-            this.markProcessCreationFailedIfNecessary( instance, e );
+            if ( !bCreateIssued ) {
+                this.markProcessCreationFailed( instance, this.truncate( e.getMessage(), 512 ) );
+            }
+            else {
+                this.mLogger.error( "[ProcessCreationClaim] Outcome unknown for {}, holding attempt for reconciliation", entry.getGuid(), e );
+            }
             throw new InstanceLaunchException( e );
         }
+    }
+
+    protected Map<String, String> executionEnvironment( LaunchFeature feature ) {
+        Map<String, String> environment = new LinkedHashMap<>();
+        if ( feature.getContextEnvironmentVars() != null ) {
+            environment.putAll( feature.getContextEnvironmentVars() );
+        }
+        String szScenario = feature.getInstantiationScenario().name();
+        String szPrevious = environment.put( TaskInstantiationScenario.ENVIRONMENT_KEY, szScenario );
+        if ( szPrevious != null && !szScenario.equals( szPrevious ) ) {
+            throw new IllegalStateException( "Conflicting task instantiation scenario in process environment." );
+        }
+        return environment;
     }
 
     protected String describeRemoteProcessCreationFailure( RemoteProcessManagerServer.RemoteCreationResult result, URI imageURI ) {
@@ -736,7 +680,7 @@ public class TrollTaskExecutionLauncher implements TaskExecutionLauncher, Slf4jT
         this.updateExecutionState( instance, TaskInstanceExecState.Fail, null, null, now );
         TaskInstanceTransitionResult result = this.transitCurrentRetryWithRuntimeFields(
                 instance,
-                List.of( TaskInstanceStatus.ProcessStandby, TaskInstanceStatus.ProcessCreating, TaskInstanceStatus.New, TaskInstanceStatus.DepartureStandby ),
+                List.of( TaskInstanceStatus.ProcessStandby ),
                 TaskInstanceStatus.Error,
                 TaskInstanceTransitionReason.ProcessFailed,
                 null,
@@ -792,7 +736,7 @@ public class TrollTaskExecutionLauncher implements TaskExecutionLauncher, Slf4jT
             return;
         }
         LocalDateTime now = LocalDateTime.now();
-        String szCause = caused == null ? null : String.valueOf( caused );
+        String szCause = this.terminationCause( caused, null );
         instance.getInstanceEntry().setErrorCause( szCause );
         this.updateExecutionState( instance, TaskInstanceExecState.Fail, null, null, now );
         if ( instance.getInstanceEntry().getInstanceStatus() == TaskInstanceStatus.Error ) {
@@ -832,7 +776,7 @@ public class TrollTaskExecutionLauncher implements TaskExecutionLauncher, Slf4jT
 
     protected void afterOwnedProcessKilled( RavenTaskInstance instance, UProcess process, Object caused ) {
         LocalDateTime now = LocalDateTime.now();
-        String szCause = caused == null ? "Remote process killed by signal." : String.valueOf( caused );
+        String szCause = this.terminationCause( caused, "Remote process killed by signal." );
         instance.getInstanceEntry().setErrorCause( szCause );
         this.updateExecutionState( instance, TaskInstanceExecState.Killed, null, null, now );
         if ( instance.getInstanceEntry().getInstanceStatus() == TaskInstanceStatus.Killed ) {
@@ -868,6 +812,25 @@ public class TrollTaskExecutionLauncher implements TaskExecutionLauncher, Slf4jT
         }
     }
 
+    protected String terminationCause( Object caused, String szFallback ) {
+        if ( !( caused instanceof RemoteTerminationReport ) ) {
+            return caused == null ? szFallback : String.valueOf( caused );
+        }
+
+        RemoteTerminationReport report = (RemoteTerminationReport)caused;
+        String szMessage = report.getErrorMsg();
+        if ( szMessage == null || szMessage.isBlank() ) {
+            return szFallback != null ? szFallback : "Remote process exited with code " + report.getExitCode()
+                    + " (status: " + report.getTerminationStatus() + ").";
+        }
+
+        // The instance error_cause column holds 512 characters. Keep the terminal transition writable.
+        if ( szMessage.codePointCount( 0, szMessage.length() ) > 512 ) {
+            return szMessage.substring( 0, szMessage.offsetByCodePoints( 0, 509 ) ) + "...";
+        }
+        return szMessage;
+    }
+
     protected boolean isSignalTerminationReport( Object caused ) {
         if ( !( caused instanceof RemoteTerminationReport ) ) {
             return false;
@@ -883,7 +846,7 @@ public class TrollTaskExecutionLauncher implements TaskExecutionLauncher, Slf4jT
         this.updateExecutionState( instance, TaskInstanceExecState.Running, null, now, null );
         TaskInstanceTransitionResult result = this.transitCurrentRetryWithRuntimeFields(
                 instance,
-                List.of( TaskInstanceStatus.ProcessStandby, TaskInstanceStatus.ProcessCreating ),
+                List.of( TaskInstanceStatus.ProcessStandby ),
                 TaskInstanceStatus.Running,
                 TaskInstanceTransitionReason.ProcessStarted,
                 now,
@@ -970,7 +933,7 @@ public class TrollTaskExecutionLauncher implements TaskExecutionLauncher, Slf4jT
 
     @Override
     public UProcess startLocally( RavenTaskInstance instance, UProcess process, LaunchFeature feature ) throws InstanceLaunchException {
-        if ( process == null ) {
+        if ( process == null || !this.canStart( instance, process, feature ) ) {
             return null;
         }
 
@@ -1026,7 +989,7 @@ public class TrollTaskExecutionLauncher implements TaskExecutionLauncher, Slf4jT
 
     @Override
     public UProcess startRemotely( RavenTaskInstance instance, UProcess process, long pmClientId, LaunchFeature feature ) throws InstanceLaunchException {
-        if ( process == null ) {
+        if ( process == null || !this.canStart( instance, process, feature ) ) {
             return null;
         }
 
@@ -1066,7 +1029,7 @@ public class TrollTaskExecutionLauncher implements TaskExecutionLauncher, Slf4jT
             }
         }
         catch ( Exception e ) {
-            this.markProcessLaunchFailed( instance, process, e );
+            this.mLogger.error( "[ProcessStart] Remote outcome unknown for PID {}, holding attempt for reconciliation", process.getPID(), e );
             throw new InstanceLaunchException( e );
         }
 

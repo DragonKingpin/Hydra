@@ -17,6 +17,19 @@ public class TaskInstantaneousSubmitRequest implements Pinenut {
     protected boolean       mbAllowLineageBypass;
     protected boolean       mbAllowInstantaneousDepartureBypass;
 
+
+    protected String mszDebugProject;
+    protected String mszDebugSource;
+    protected String mszResultProvider;
+    protected String mszDebugOperator;
+
+    public void bindDebug( String szProject, String szSource, String szProvider, String szOperator ) {
+        this.mszDebugProject   = szProject;
+        this.mszDebugSource    = szSource;
+        this.mszResultProvider = szProvider;
+        this.mszDebugOperator  = szOperator;
+    }
+
     public TaskInstantaneousContext toContext() {
         TaskInstantaneousContext context = new TaskInstantaneousContext();
         context.setTaskGuid( this.mTaskGuid );
@@ -28,6 +41,7 @@ public class TaskInstantaneousSubmitRequest implements Pinenut {
         context.setMode( this.mMode );
         context.setAllowLineageBypass( this.mbAllowLineageBypass );
         context.setAllowInstantaneousDepartureBypass( this.mbAllowInstantaneousDepartureBypass );
+        context.bindDebug( this.mszDebugProject, this.mszDebugSource, this.mszResultProvider, this.mszDebugOperator );
         return context;
     }
 

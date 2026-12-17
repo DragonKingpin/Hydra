@@ -146,6 +146,7 @@ public class RavenTaskExecutionProcessor implements TaskExecutionProcessor {
     }
 
     protected void prepareSysEventHandle( LaunchFeature feature ) {
+        feature.setExecutedProcessor( this.getName() );
         this.prepareSysEventHandle( feature, null );
     }
 
@@ -312,7 +313,6 @@ public class RavenTaskExecutionProcessor implements TaskExecutionProcessor {
             return;
         }
         context.afterProcessLaunched( process );
-        this.recordLaunchedProcessGuid( process, context );
         if ( process.getPID() != null && this.mTerminatedProcesses.contains( process.getPID() ) ) {
             this.mTaskExecutionQueue.markTerminated( context.getTaskInstance().getId() );
             log.info(
@@ -325,27 +325,6 @@ public class RavenTaskExecutionProcessor implements TaskExecutionProcessor {
         }
         this.mRunningProcesses.put( process.getPID(), context );
         this.prepareRemoteEventHandle( process, context );
-    }
-
-    protected void recordLaunchedProcessGuid( UProcess process, TaskLaunchContext context ) {
-        if ( process == null || process.getPID() == null || context == null || context.getTaskInstance() == null ) {
-            return;
-        }
-
-        InstanceEntry entry = context.getTaskInstance().getInstanceEntry();
-        if ( entry == null || entry.getGuid() == null ) {
-            return;
-        }
-        if ( this.mInstanceExecMapper == null ) {
-            return;
-        }
-
-        this.mInstanceExecMapper.updateProcessGuidByInstanceGuidAndRetry(
-                entry.getGuid(),
-                entry.getSequenceCnt(),
-                entry.getRetryCnt(),
-                process.getPID()
-        );
     }
 
     protected void prepareRemoteEventHandle( UProcess process, TaskLaunchContext context ) {
@@ -551,7 +530,7 @@ public class RavenTaskExecutionProcessor implements TaskExecutionProcessor {
         }
 
         @Override
-        public void tryConsume( TaskLaunchContext context ) throws TaskConsumeException {
+        public boolean tryConsume( TaskLaunchContext context ) throws TaskConsumeException {
             try {
                 UProcess proc;
                 if ( this.directlyLaunch && this.preparedCreation ) {
@@ -567,12 +546,11 @@ public class RavenTaskExecutionProcessor implements TaskExecutionProcessor {
                     proc = directlyCreate( context.getTaskInstance(), context.getLaunchFeature() );
                 }
                 if ( proc == null ) {
-                    throw new TaskConsumeException(
-                            new InstanceLaunchException( "Process launcher returned null process." )
-                    );
+                    return false;
                 }
                 this.launched.add( proc );
                 afterProcessLaunched( proc, context );
+                return true;
             }
             catch ( InstanceLaunchException e ) {
                 log.error( "Error during shift pipeline, what:'{}' ", e.getMessage(), e );

@@ -26,8 +26,7 @@ public class RavenInstantaneousEngine implements InstantaneousEngine {
     protected static final List<TaskInstanceStatus> RecoverableStatuses = List.of(
             TaskInstanceStatus.New,
             TaskInstanceStatus.ResourceWait,
-            TaskInstanceStatus.DepartureStandby,
-            TaskInstanceStatus.ProcessCreating
+            TaskInstanceStatus.DepartureStandby
     );
     protected static final List<TaskScheduleType> RecoverableScheduleTypes = List.of(
             TaskScheduleType.Manual,

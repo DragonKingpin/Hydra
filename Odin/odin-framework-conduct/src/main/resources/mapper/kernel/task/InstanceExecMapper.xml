@@ -369,12 +369,6 @@
             <if test="imagePath != null and imagePath != ''">
                 image_path = #{imagePath},
             </if>
-            <if test="executedProcessor != null and executedProcessor != ''">
-                executed_processor = #{executedProcessor},
-            </if>
-            <if test="processGuid != null">
-                process_guid = #{processGuid},
-            </if>
         </set>
         WHERE instance_guid = #{instanceGuid}
           AND sequence_cnt = #{sequenceCnt}
@@ -435,20 +429,36 @@
           AND current_retry_number = #{currentRetryNumber}
     </update>
 
-    <update id="updateExecutedProcessorByInstanceGuidAndRetry">
-        UPDATE odin_task_instance_exec
-        SET executed_processor = #{executedProcessor}
+    <select id="lockAttempt" resultMap="InstanceExecMap">
+        SELECT id, instance_guid, sequence_cnt, current_retry_number, process_guid, executed_processor, exec_state
+        FROM odin_task_instance_exec
         WHERE instance_guid = #{instanceGuid}
           AND sequence_cnt = #{sequenceCnt}
           AND current_retry_number = #{currentRetryNumber}
+        FOR UPDATE
+    </select>
+
+    <update id="updateBoundImage">
+        UPDATE hydra_task_instances
+        SET image_path = #{imagePath}
+        WHERE guid = #{instanceGuid}
+          AND sequence_cnt = #{sequenceCnt}
+          AND retry_cnt = #{currentRetryNumber}
+          AND run_status = 'ProcessStandby'
     </update>
 
-    <update id="updateProcessGuidByInstanceGuidAndRetry">
+    <update id="bindProcessIfAbsent">
         UPDATE odin_task_instance_exec
-        SET process_guid = #{processGuid}
+        SET process_guid = #{processGuid},
+            executed_processor = #{executedProcessor},
+            image_path = #{imagePath},
+            start_time = #{startTime}
         WHERE instance_guid = #{instanceGuid}
           AND sequence_cnt = #{sequenceCnt}
           AND current_retry_number = #{currentRetryNumber}
+          AND exec_state = 'Submitted'
+          AND process_guid IS NULL
+          AND (executed_processor IS NULL OR executed_processor = #{executedProcessor})
     </update>
 
     <delete id="deleteByTaskGuids">

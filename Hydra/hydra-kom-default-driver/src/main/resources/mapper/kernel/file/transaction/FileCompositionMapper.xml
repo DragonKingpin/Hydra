@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.pinecone.hydra.file.ibatis.transaction.FileCompositionMapper">
+
+    <select id="binding"
+            resultType="java.lang.String" useCache="false" flushCache="true">
+        SELECT ext_config
+        FROM hydra_uofs_journal
+        WHERE guid=#{operation} AND bucket_guid=#{bucket} AND journal_type='COMPOSE' AND journal_status='WRITING'
+        FOR UPDATE
+    </select>
+
+    <insert id="begin">
+        INSERT INTO hydra_uofs_journal (guid, bucket_guid, journal_type, journal_status, path, begin_time,
+        ext_config)
+        VALUES (#{operation}, #{bucket},'COMPOSE','WRITING', #{path}, NOW(), #{binding})
+    </insert>
+
+    <select id="lockState"
+            resultType="java.lang.String" useCache="false" flushCache="true">
+        SELECT journal_status
+        FROM hydra_uofs_journal
+        WHERE guid=#{operation} AND bucket_guid=#{bucket} AND journal_type='COMPOSE' AND BINARY path=#{path}
+        FOR UPDATE
+    </select>
+
+    <select id="lastSegment" resultType="com.pinecone.hydra.storage.file.staging.StagingFileSegment" useCache="false">
+        SELECT guid, file_guid, storage_key, storage_identity, offset_bytes, length_bytes, status
+        FROM hydra_uofs_staging_file_segment
+        WHERE composition_guid=#{operation} AND bucket_guid=#{bucket} AND status!='CANDIDATE'
+        ORDER BY offset_bytes+length_bytes DESC
+        LIMIT 1
+    </select>
+
+    <update id="recordParents">
+        UPDATE hydra_uofs_journal
+        SET ext_config=#{binding}
+        WHERE guid=#{operation} AND journal_status='WRITING'
+    </update>
+
+    <insert id="insertSegment">
+        INSERT INTO hydra_uofs_staging_file_segment (guid, composition_guid, bucket_guid, storage_type, file_guid,
+        storage_key, storage_identity, offset_bytes, length_bytes, status, expire_time)
+        VALUES (#{segment}, #{operation}, #{bucket}, #{storage}, #{file}, #{key}, #{identity}, #{offset},
+        #{length}, #{status}, DATE_ADD(NOW(), INTERVAL #{hours} HOUR))
+    </insert>
+
+    <select id="segment" resultType="com.pinecone.hydra.storage.file.staging.StagingFileSegment" useCache="false">
+        SELECT guid, file_guid, storage_key, storage_identity, offset_bytes, length_bytes, status
+        FROM hydra_uofs_staging_file_segment
+        WHERE composition_guid=#{operation} AND bucket_guid=#{bucket} AND guid=#{segment}
+    </select>
+
+    <update id="seal">
+        UPDATE hydra_uofs_staging_file_segment
+        SET status='SEALED'
+        WHERE guid=#{segment} AND composition_guid=#{operation} AND bucket_guid=#{bucket} AND status='WRITING'
+    </update>
+
+    <update id="reserve">
+        UPDATE hydra_uofs_staging_file_segment
+        SET status='RESERVED'
+        WHERE guid=#{segment} AND composition_guid=#{operation} AND bucket_guid=#{bucket} AND status='SEALED'
+    </update>
+
+    <select id="segments" resultType="com.pinecone.hydra.storage.file.staging.StagingFileSegment" useCache="false">
+        SELECT guid, file_guid, storage_key, storage_identity, offset_bytes, length_bytes, status
+        FROM hydra_uofs_staging_file_segment
+        WHERE composition_guid=#{operation} AND bucket_guid=#{bucket}
+        <if test="reserved">AND status='RESERVED'</if>
+    </select>
+
+    <update id="claimPublication">
+        UPDATE hydra_uofs_journal
+        SET journal_status='COMMITTING', ext_config=#{receipt}
+        WHERE guid=#{operation} AND journal_type='COMPOSE' AND journal_status='WRITING'
+    </update>
+
+    <update id="recordAttribute">
+        UPDATE hydra_uofs_journal
+        SET ext_config=#{attribute}
+        WHERE guid=#{operation} AND journal_type='COMPOSE'
+    </update>
+
+    <select id="externalAttribute" resultType="java.lang.String" useCache="false">
+        SELECT ext_config
+        FROM hydra_uofs_journal
+        WHERE bucket_guid=#{bucket} AND file_guid=#{file} AND BINARY path=#{path} AND journal_type='COMPOSE' AND
+        journal_status='COMMITTED'
+        ORDER BY id DESC
+        LIMIT 1
+    </select>
+
+    <select id="fileAttribute" resultType="java.lang.String" useCache="false">
+        SELECT ext_config
+        FROM hydra_uofs_journal
+        WHERE file_guid=#{file} AND journal_type='COMPOSE' AND journal_status='COMMITTED'
+        LIMIT 1
+    </select>
+
+    <update id="commitPublication">
+        UPDATE hydra_uofs_journal
+        SET journal_status='COMMITTED', commit_time=NOW(), file_guid=#{file}
+        WHERE guid=#{operation} AND journal_type='COMPOSE' AND journal_status=#{expected}
+    </update>
+
+    <select id="publicationProof" resultType="java.lang.String" useCache="false">
+        SELECT ext_config
+        FROM hydra_uofs_journal
+        WHERE guid=#{operation} AND bucket_guid=#{bucket} AND journal_type='COMPOSE' AND
+        journal_status='COMMITTING' AND BINARY path=#{path}
+    </select>
+
+    <update id="releaseReservations">
+        UPDATE hydra_uofs_staging_file_segment
+        SET status='SEALED'
+        WHERE composition_guid=#{operation} AND status='RESERVED'
+    </update>
+
+    <delete id="deleteSegment">
+        DELETE FROM hydra_uofs_staging_file_segment
+        WHERE guid=#{segment} AND composition_guid=#{operation}
+    </delete>
+
+    <update id="abort">
+        UPDATE hydra_uofs_journal
+        SET journal_status='ABORTED', ext_config=NULL
+        WHERE guid=#{operation} AND journal_type='COMPOSE' AND journal_status='WRITING'
+    </update>
+
+</mapper>

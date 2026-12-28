@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.pinecone.hydra.file.ibatis.transaction.FatCompositionMapper">
+
+    <update id="promoteDetached">
+        UPDATE hydra_uofs_files
+        SET name=CONCAT('.uofs-stage-', guid)
+        WHERE guid=#{file} AND bucket_guid=#{bucket} AND name=CONCAT('.uofs-mpu-', guid) AND
+        definition_size=#{size}
+    </update>
+
+    <delete id="consumeSegment">
+        DELETE FROM hydra_uofs_staging_file_segment
+        WHERE guid=#{segment} AND file_guid=#{file} AND status IN ('RESERVED','CANDIDATE')
+    </delete>
+
+    <select id="readChunks"
+            resultType="com.pinecone.hydra.storage.transaction.projection.ChunkExtent" useCache="false" flushCache="true">
+        SELECT chunk_index, logical_offset, valid_size, checksum, crc32
+        FROM hydra_uofs_fat_chunk
+        WHERE file_guid=#{file} AND bucket_guid=#{bucket}
+        ORDER BY chunk_index
+        FOR UPDATE
+    </select>
+
+    <update id="rebindChunks">
+        UPDATE hydra_uofs_fat_chunk
+        SET file_guid=#{target}, chunk_index=chunk_index+#{indexDelta},
+        logical_offset=logical_offset+#{offsetDelta}
+        WHERE file_guid=#{file} AND bucket_guid=#{bucket}
+    </update>
+
+    <delete id="deleteSourceFile">
+        DELETE FROM hydra_uofs_files
+        WHERE guid=#{file} AND bucket_guid=#{bucket} AND name=CONCAT('.uofs-mpu-', guid)
+    </delete>
+
+    <delete id="deleteSourceNode">
+        DELETE FROM hydra_uofs_nodes
+        WHERE guid=#{file} AND bucket_guid=#{bucket}
+    </delete>
+
+    <delete id="consumeReserved">
+        DELETE FROM hydra_uofs_staging_file_segment
+        WHERE guid=#{segment} AND file_guid=#{file} AND status='RESERVED'
+    </delete>
+
+    <update id="publishSize">
+        UPDATE hydra_uofs_files
+        SET definition_size=#{size}, logic_size=#{size}, physical_size=#{size}, checksum=#{checksum},
+        crc32_xor=#{crc}
+        WHERE guid=#{file}
+    </update>
+
+</mapper>

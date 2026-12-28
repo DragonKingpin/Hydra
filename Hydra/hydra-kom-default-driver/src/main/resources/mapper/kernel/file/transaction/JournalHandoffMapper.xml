@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.pinecone.hydra.file.ibatis.transaction.JournalHandoffMapper">
+
+    <select id="lockName"
+            resultType="java.lang.String" useCache="false" flushCache="true">
+        SELECT name
+        FROM hydra_uofs_files
+        WHERE guid=#{file} AND bucket_guid=#{bucket}
+        FOR UPDATE
+    </select>
+
+    <select id="fileExists" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM hydra_uofs_files
+        WHERE guid=#{file}
+    </select>
+
+    <select id="linked" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM hydra_uofs_node_tree
+        WHERE guid=#{file}
+        LIMIT 1
+    </select>
+
+    <select id="lockReason"
+            resultType="java.lang.String" useCache="false" flushCache="true">
+        SELECT IF(bucket_guid=#{bucket} AND status&lt;&gt;'REVIEW', reason,'INVALID')
+        FROM hydra_uofs_file_reclaim_intent
+        WHERE file_guid=#{file}
+        FOR UPDATE
+    </select>
+
+    <select id="lockSegment"
+            resultType="java.lang.Integer" useCache="false" flushCache="true">
+        SELECT IF(s.bucket_guid=#{bucket} AND (s.status IN ('WRITING','CANDIDATE') OR #{operation}='DELETE') AND
+        EXISTS(SELECT 1
+        FROM hydra_uofs_journal j
+        WHERE j.guid=s.composition_guid AND j.bucket_guid=s.bucket_guid AND j.journal_type='COMPOSE'),1,0)
+        FROM hydra_uofs_staging_file_segment s
+        WHERE s.file_guid=#{file}
+        FOR UPDATE
+    </select>
+
+    <update id="expireSegment">
+        UPDATE hydra_uofs_staging_file_segment
+        SET expire_time=DATE_SUB(NOW(), INTERVAL 1 SECOND)
+        WHERE file_guid=#{file} AND bucket_guid=#{bucket} AND status='WRITING'
+    </update>
+
+    <update id="hold">
+        UPDATE hydra_uofs_journal
+        SET error_message=#{marker}
+        WHERE guid=#{journal} AND bucket_guid=#{bucket} AND file_guid=#{file} AND journal_status=#{expected} AND
+        journal_type&lt;&gt;'COMPOSE'
+    </update>
+
+    <select id="reserved" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM hydra_volume_capacity_reservation
+        WHERE file_guid=#{file}
+        LIMIT 1
+    </select>
+
+    <select id="hasArtifacts" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM hydra_volume_capacity_reservation
+        WHERE file_guid=#{file}
+        UNION ALL SELECT 1
+        FROM hydra_uofs_fat_chunk
+        WHERE file_guid=#{file}
+        UNION ALL SELECT 1
+        FROM hydra_uofs_files
+        WHERE guid=#{file}
+        UNION ALL SELECT 1
+        FROM hydra_uofs_nodes
+        WHERE guid=#{file}
+        LIMIT 1
+    </select>
+
+    <update id="finishItems">
+        UPDATE hydra_uofs_journal j
+        JOIN hydra_uofs_journal_item i ON i.journal_guid=j.guid AND i.bucket_guid=j.bucket_guid
+        SET i.item_status=IF(j.journal_type='DELETE','APPLIED','ROLLED_BACK')
+        WHERE j.bucket_guid=#{bucket} AND j.file_guid=#{file} AND j.journal_type&lt;&gt;'COMPOSE' AND
+        j.journal_status IN ('PREPARED','WRITING') AND j.error_message=#{marker}
+    </update>
+
+    <update id="finishJournals">
+        UPDATE hydra_uofs_journal j
+        SET j.journal_status=IF(j.journal_type='DELETE','COMMITTED','ABORTED'),
+        j.commit_time=IF(j.journal_type='DELETE', NOW(), NULL), j.error_message=NULL
+        WHERE j.bucket_guid=#{bucket} AND j.file_guid=#{file} AND j.journal_type&lt;&gt;'COMPOSE' AND
+        j.journal_status IN ('PREPARED','WRITING') AND j.error_message=#{marker}
+    </update>
+
+</mapper>

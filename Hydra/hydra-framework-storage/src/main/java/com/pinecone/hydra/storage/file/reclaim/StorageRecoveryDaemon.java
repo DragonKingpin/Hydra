@@ -39,13 +39,10 @@ public final class StorageRecoveryDaemon implements AutoCloseable {
             this.mCapacity = null;
         }
         try {
-            fs.getFileMasterManipulator().compositionTransaction( tx -> {
-                tx.first( "SELECT id,file_guid,bucket_guid,reason,status,claim_token,lease_until,next_retry_time,"
-                        + "operation_guid,retry_count,last_error FROM hydra_uofs_file_reclaim_intent LIMIT 0", row -> 0 );
-                tx.first( "SELECT id,guid,volume_guid,file_guid,chunk_guid,object_key,length_bytes,status,update_time "
-                        + "FROM hydra_volume_capacity_reservation LIMIT 0", row -> 0 );
-                tx.first( "SELECT guid,composition_guid,bucket_guid,storage_type,file_guid,storage_key,storage_identity,"
-                        + "offset_bytes,length_bytes,status,expire_time FROM hydra_uofs_staging_file_segment LIMIT 0", row -> 0 );
+            fs.getFileMasterManipulator().storageTransaction( tx -> {
+                tx.recovery().checkReclaims();
+                tx.recovery().checkReservations();
+                tx.recovery().checkSegments();
                 return null;
             } );
         }
@@ -62,9 +59,8 @@ public final class StorageRecoveryDaemon implements AutoCloseable {
             for ( var volume : this.mVolumes.listVolumes() ) {
                 if ( volume instanceof SimpleVolume && volume.getMappingMode() != VolumeMappingMode.VOLUME_DIRECT_OBJECT ) {
                     var extent = ( (SimpleVolume) volume ).getBackingExtent();
-                    long end = this.mFs.getFileMasterManipulator().compositionTransaction( tx -> tx.first(
-                            "SELECT COALESCE(MAX(volume_offset+length_bytes),0) FROM hydra_uofs_fat_chunk_location "
-                            + "WHERE volume_guid=?", row -> row.getLong( 1 ), volume.getGuid() ) );
+                    long end = this.mFs.getFileMasterManipulator().storageTransaction(
+                            tx -> tx.recovery().highOffset( volume.getGuid() ) );
                     if ( end > 0 && ( end > extent.getLength() || Math.addExact( extent.getPhysicalOffset(), end )
                             > extent.getPhysicalAccessor().getCommittedBytes() ) ) {
                         throw new IOException( "FAT exceeds physical length: " + volume.getGuid() );
@@ -77,11 +73,8 @@ public final class StorageRecoveryDaemon implements AutoCloseable {
         }
         if ( !enabled || !this.mFs.getConfig().isJournalEnabled()
                 || !this.mFs.getConfig().isJournalAutoRecoveryEnabled() ) {
-            boolean unfinished = this.mFs.getFileMasterManipulator().compositionTransaction( tx -> tx.first(
-                    "SELECT EXISTS(SELECT 1 FROM hydra_uofs_journal WHERE journal_status IN "
-                    + "('PREPARED','WRITING','COMMITTING') AND journal_type<>'COMPOSE') "
-                    + "OR EXISTS(SELECT 1 FROM hydra_volume_capacity_reservation WHERE status='RESERVED')",
-                    row -> row.getBoolean( 1 ) ) );
+            boolean unfinished = this.mFs.getFileMasterManipulator().storageTransaction(
+                    tx -> tx.recovery().needsRecovery() );
             if ( unfinished ) {
                 throw new IllegalStateException( "Pending storage recovery: check kernelConfig.enableJournalRecovery, "
                         + "storage.uofs.journalEnabled and storage.uofs.journalAutoRecoveryEnabled." );

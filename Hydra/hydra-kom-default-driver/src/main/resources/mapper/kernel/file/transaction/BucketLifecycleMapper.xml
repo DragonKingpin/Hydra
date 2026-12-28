@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.pinecone.hydra.file.ibatis.transaction.BucketLifecycleMapper">
+
+    <select id="activeJournal" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM hydra_uofs_journal
+        WHERE bucket_guid=#{bucket} AND journal_status IN ('PREPARED','WRITING','COMMITTING')
+        LIMIT 1
+    </select>
+
+    <select id="stagedSegments" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM hydra_uofs_staging_file_segment
+        WHERE bucket_guid=#{bucket}
+        LIMIT 1
+    </select>
+
+    <select id="pendingReclaims" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM hydra_uofs_file_reclaim_intent
+        WHERE bucket_guid=#{bucket}
+        LIMIT 1
+    </select>
+
+    <select id="pendingReservations" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM hydra_volume_capacity_reservation r
+        JOIN hydra_uofs_files f ON f.guid=r.file_guid
+        WHERE f.bucket_guid=#{bucket}
+        LIMIT 1
+    </select>
+
+    <select id="activeTransfers" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM hydra_uofs_transfer_task t
+        WHERE t.status IN ('PREPARED','RUNNING','PAUSED') AND (t.source_bucket_guid=#{bucket} OR
+        t.target_bucket_guid=#{bucket} OR EXISTS (SELECT 1
+        FROM hydra_uofs_transfer_item i
+        WHERE i.task_guid=t.guid AND (i.source_bucket_guid=#{bucket} OR i.target_bucket_guid=#{bucket})))
+        LIMIT 1
+    </select>
+
+    <select id="lockStatus"
+            resultType="java.lang.String" useCache="false" flushCache="true">
+        SELECT bucket_status
+        FROM hydra_uofs_bucket
+        WHERE guid=#{bucket}
+        FOR UPDATE
+    </select>
+
+    <select id="lockTaskOwner"
+            resultType="java.lang.String" useCache="false" flushCache="true">
+        SELECT task_type
+        FROM hydra_storage_lifecycle_task
+        WHERE target_guid=#{bucket} AND result_snapshot=#{marker}
+        ORDER BY id DESC
+        LIMIT 1
+        FOR UPDATE
+    </select>
+
+    <update id="supersedeTask">
+        UPDATE hydra_storage_lifecycle_task
+        SET result_snapshot=#{replacement}
+        WHERE target_guid=#{bucket} AND task_type=#{operation} AND status='FAILED' AND result_snapshot=#{marker}
+    </update>
+
+    <update id="admitTask">
+        UPDATE hydra_storage_lifecycle_task
+        SET result_snapshot=#{marker}
+        WHERE guid=#{task} AND target_guid=#{bucket} AND task_type=#{operation} AND status='RUNNING'
+    </update>
+
+    <update id="changeStatus">
+        UPDATE hydra_uofs_bucket
+        SET bucket_status=#{status}
+        WHERE guid=#{bucket} AND bucket_status=#{expected}
+    </update>
+
+    <update id="finishTask">
+        UPDATE hydra_storage_lifecycle_task
+        SET status='DONE', phase='DONE', done_count=#{done}, total_count=#{total},
+            message='Bucket cleanup completed.', result_snapshot=plan_snapshot
+        WHERE guid=#{task} AND target_guid=#{bucket} AND status='RUNNING' AND result_snapshot=#{marker}
+    </update>
+
+    <select id="lockVolumeStatus"
+            resultType="java.lang.String" useCache="false" flushCache="true">
+        SELECT bucket_status
+        FROM hydra_uofs_bucket
+        WHERE guid=#{bucket} AND volume_guid=#{volume}
+        FOR UPDATE
+    </select>
+
+    <select id="failedTask" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM hydra_storage_lifecycle_task
+        WHERE target_guid=#{bucket} AND task_type=#{operation} AND status='FAILED' AND result_snapshot=#{marker}
+        LIMIT 1
+    </select>
+
+    <select id="reservationCount" resultType="java.lang.Long" useCache="false">
+        SELECT COUNT(*)
+        FROM hydra_volume_capacity_reservation
+        WHERE volume_guid=#{volume}
+    </select>
+
+</mapper>

@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.pinecone.hydra.file.ibatis.transaction.FileReclaimMapper">
+
+    <insert id="stage">
+        INSERT INTO hydra_uofs_file_reclaim_intent (guid, bucket_guid, file_guid, operation_guid, reason,
+        next_retry_time)
+        VALUES (#{id}, #{bucket}, #{file}, #{file},'STAGING', DATE_ADD(NOW(), INTERVAL #{hours} HOUR))
+    </insert>
+
+    <delete id="publishStage">
+        DELETE FROM hydra_uofs_file_reclaim_intent
+        WHERE file_guid=#{file} AND bucket_guid=#{bucket} AND reason='STAGING' AND status='PENDING'
+    </delete>
+
+    <insert id="retire">
+        INSERT INTO hydra_uofs_file_reclaim_intent (guid, bucket_guid, file_guid, operation_guid, reason)
+        VALUES (#{id}, #{bucket}, #{file}, #{operation}, #{reason})
+    </insert>
+
+    <update id="expireLeases">
+        UPDATE hydra_uofs_file_reclaim_intent
+        SET lease_until=NOW()
+        WHERE status='RECLAIMING' AND lease_until&gt;NOW()
+    </update>
+
+    <update id="resumeStaging">
+        UPDATE hydra_uofs_file_reclaim_intent
+        SET next_retry_time=NOW()
+        WHERE status='PENDING' AND reason='STAGING' AND retry_count=0 AND next_retry_time&gt;NOW()
+    </update>
+
+    <select id="highWater" resultType="java.lang.Long" useCache="false">
+        SELECT COALESCE(MAX(id),0)
+        FROM hydra_uofs_file_reclaim_intent
+    </select>
+
+    <select id="due" resultType="com.pinecone.hydra.storage.transaction.projection.ReclaimCandidate" useCache="false">
+        SELECT id, file_guid
+        FROM hydra_uofs_file_reclaim_intent
+        WHERE ((status='PENDING' AND next_retry_time&lt;=NOW()) OR (status='RECLAIMING' AND
+        lease_until&lt;=NOW())) AND id&gt;#{after} AND id&lt;=#{through}
+        ORDER BY id
+        LIMIT #{limit}
+    </select>
+
+    <update id="claim">
+        UPDATE hydra_uofs_file_reclaim_intent
+        SET status='RECLAIMING', claim_token=#{token}, lease_until=DATE_ADD(NOW(), INTERVAL #{seconds} SECOND)
+        WHERE file_guid=#{file} AND
+        <choose>
+            <when test="abandoned">(reason='STAGING' AND status='PENDING')</when>
+            <otherwise>
+                ((status='PENDING' AND next_retry_time&lt;=NOW()) OR (status='RECLAIMING' AND
+                lease_until&lt;=NOW()))
+            </otherwise>
+        </choose>
+    </update>
+
+    <select id="owner" resultType="com.pinecone.framework.util.id.GUID" useCache="false">
+        SELECT bucket_guid
+        FROM hydra_uofs_file_reclaim_intent
+        WHERE file_guid=#{file} AND claim_token=#{token}
+    </select>
+
+    <update id="defer">
+        UPDATE hydra_uofs_file_reclaim_intent
+        SET status='PENDING', claim_token=NULL, lease_until=NULL, last_error='MEDIUM_UNAVAILABLE',
+        next_retry_time=DATE_ADD(NOW(), INTERVAL #{seconds} SECOND)
+        WHERE file_guid=#{file} AND claim_token=#{token}
+    </update>
+
+    <update id="retry">
+        UPDATE hydra_uofs_file_reclaim_intent
+        SET status=IF(retry_count&gt;=#{attempts},'REVIEW','PENDING'), claim_token=NULL, lease_until=NULL,
+        next_retry_time=DATE_ADD(NOW(), INTERVAL #{seconds} SECOND), retry_count=retry_count+1,
+        last_error=#{error}
+        WHERE file_guid=#{file} AND claim_token=#{token}
+    </update>
+
+    <select id="lockClaim"
+            resultType="java.lang.Long" useCache="false" flushCache="true">
+        SELECT id
+        FROM hydra_uofs_file_reclaim_intent
+        WHERE file_guid=#{file} AND claim_token=#{token} AND lease_until&gt;NOW()
+        FOR UPDATE
+    </select>
+
+    <select id="lockStaged"
+            resultType="java.lang.Integer" useCache="false" flushCache="true">
+        SELECT IF(bucket_guid=#{bucket} AND BINARY name=CONCAT('.uofs-stage-', guid),1,0)
+        FROM hydra_uofs_files
+        WHERE guid=#{file}
+        FOR UPDATE
+    </select>
+
+    <select id="conflictingOwner" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM hydra_uofs_node_tree
+        WHERE guid=#{file}
+        UNION ALL SELECT 1
+        FROM hydra_uofs_staging_file_segment
+        WHERE file_guid=#{file}
+        UNION ALL SELECT 1
+        FROM hydra_uofs_fat_chunk
+        WHERE file_guid=#{file} AND NOT (bucket_guid&lt;=&gt;#{bucket})
+        LIMIT 1
+    </select>
+
+    <update id="review">
+        UPDATE hydra_uofs_file_reclaim_intent
+        SET status='REVIEW', claim_token=NULL, lease_until=NULL, last_error='Ownership conflict'
+        WHERE file_guid=#{file} AND claim_token=#{token}
+    </update>
+
+    <delete id="finish">
+        DELETE FROM hydra_uofs_file_reclaim_intent
+        WHERE file_guid=#{file} AND claim_token=#{token} AND status='RECLAIMING'
+    </delete>
+
+</mapper>

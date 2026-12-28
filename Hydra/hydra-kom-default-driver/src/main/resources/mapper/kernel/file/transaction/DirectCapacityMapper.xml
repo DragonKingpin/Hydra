@@ -1,0 +1,185 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.pinecone.hydra.file.ibatis.transaction.DirectCapacityMapper">
+
+    <select id="lockUsage"
+            resultType="com.pinecone.hydra.storage.transaction.projection.VolumeUsage" useCache="false" flushCache="true">
+        SELECT logical_size, committed_bytes
+        FROM hydra_volume
+        WHERE guid=#{volume} AND mapping_mode='VOLUME_DIRECT_OBJECT' AND volume_type='SIMPLE'
+        FOR UPDATE
+    </select>
+
+    <select id="reservedBytes" resultType="java.lang.Long" useCache="false">
+        SELECT COALESCE(SUM(length_bytes),0)
+        FROM hydra_volume_capacity_reservation
+        WHERE volume_guid=#{volume}
+    </select>
+
+    <select id="occupied" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM hydra_volume_capacity_reservation
+        WHERE file_guid=#{file} AND BINARY object_key=#{key}
+        UNION ALL SELECT 1
+        FROM hydra_uofs_fat_chunk_location
+        WHERE object_key=#{key} AND volume_guid=#{volume}
+        LIMIT 1
+    </select>
+
+    <insert id="reserve">
+        INSERT INTO hydra_volume_capacity_reservation (guid, volume_guid, file_guid, chunk_guid, object_key,
+        length_bytes)
+        VALUES (#{reservation}, #{volume}, #{file}, #{chunk}, #{key}, #{length})
+    </insert>
+
+    <insert id="recordGrowth">
+        INSERT INTO hydra_volume_event (guid, volume_guid, event_type, event_status, event_payload) SELECT
+        #{event}, guid,'VOLUME_ALLOCATION_PROMOTED','SUCCESS',
+        JSON_OBJECT('fromMode','THIN','toMode','THICK','committedBytes', #{bytes},'logicalSize',
+        logical_size,'reason','COMMITTED_REACHED_LOGICAL_SIZE')
+        FROM hydra_volume
+        WHERE guid=#{volume} AND allocation_mode='THIN' AND logical_size&lt;=#{bytes}
+    </insert>
+
+    <update id="commitUsage">
+        UPDATE hydra_volume
+        SET committed_bytes=#{bytes}, allocation_mode=IF(allocation_mode='THIN' AND
+        logical_size&lt;=#{bytes},'THICK', allocation_mode)
+        WHERE guid=#{volume}
+    </update>
+
+    <update id="commitPhysicalUsage">
+        UPDATE hydra_volume_physical physical
+        JOIN hydra_volume_extent extent ON extent.physical_guid=physical.guid
+        SET physical.committed_bytes=#{bytes}
+        WHERE extent.parent_guid=#{volume}
+    </update>
+
+    <select id="committedBytes" resultType="java.lang.Long" useCache="false">
+        SELECT committed_bytes
+        FROM hydra_volume
+        WHERE guid=#{volume}
+    </select>
+
+    <select id="lockOwner"
+            resultType="com.pinecone.hydra.storage.transaction.projection.ReservationOwner" useCache="false" flushCache="true">
+        SELECT object_key, file_guid
+        FROM hydra_volume_capacity_reservation
+        WHERE guid=#{reservation} AND volume_guid=#{volume} AND status='RESERVED'
+        FOR UPDATE
+    </select>
+
+    <select id="publishedLength" resultType="java.lang.Long" useCache="false">
+        SELECT charge.length_bytes
+        FROM hydra_volume_capacity_reservation charge
+        JOIN hydra_uofs_fat_chunk_location location ON location.guid=charge.guid AND
+        location.chunk_guid=charge.chunk_guid AND location.volume_guid=charge.volume_guid AND BINARY
+        location.object_key=charge.object_key AND location.location_type='VOLUME_DIRECT_OBJECT' AND
+        location.object_offset=0 AND location.length_bytes=charge.length_bytes
+        JOIN hydra_uofs_fat_chunk chunk ON chunk.guid=location.chunk_guid AND chunk.file_guid=charge.file_guid AND
+        chunk.bucket_guid=location.bucket_guid
+        WHERE charge.guid=#{reservation}
+    </select>
+
+    <delete id="consume">
+        DELETE FROM hydra_volume_capacity_reservation
+        WHERE guid=#{reservation}
+    </delete>
+
+    <select id="locationExists" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM hydra_uofs_fat_chunk_location
+        WHERE volume_guid=#{volume} AND object_key=#{key}
+        UNION ALL SELECT 1
+        FROM hydra_uofs_fat_chunk_location
+        WHERE guid=#{reservation}
+        LIMIT 1
+    </select>
+
+    <update id="review">
+        UPDATE hydra_volume_capacity_reservation
+        SET status='REVIEW'
+        WHERE guid=#{reservation}
+    </update>
+
+    <delete id="discard">
+        DELETE FROM hydra_volume_capacity_reservation
+        WHERE guid=#{reservation} AND volume_guid=#{volume} AND BINARY object_key=#{key} AND status='RESERVED'
+    </delete>
+
+    <select id="owner" resultType="java.lang.String" useCache="false">
+        SELECT c.file_guid
+        FROM hydra_uofs_fat_chunk_location l
+        JOIN hydra_uofs_fat_chunk c ON c.guid=l.chunk_guid AND c.bucket_guid=l.bucket_guid
+        JOIN hydra_volume v ON v.guid=l.volume_guid
+        LEFT JOIN hydra_volume_capacity_reservation r ON r.guid=l.guid
+        WHERE ((r.guid IS NULL AND v.committed_bytes&gt;=l.length_bytes) OR (r.status='RESERVED' AND
+        r.file_guid=c.file_guid AND r.volume_guid=l.volume_guid AND r.chunk_guid=l.chunk_guid AND BINARY
+        r.object_key=l.object_key AND r.length_bytes=l.length_bytes)) AND l.guid=#{location} AND
+        l.volume_guid=#{volume} AND BINARY l.object_key=#{key} AND l.chunk_guid=#{chunk} AND
+        l.length_bytes=#{length} AND l.location_type='VOLUME_DIRECT_OBJECT' AND NOT EXISTS (SELECT 1
+        FROM hydra_uofs_fat_chunk_location other
+        WHERE other.volume_guid=l.volume_guid AND other.object_key=l.object_key AND other.guid&lt;&gt;l.guid)
+    </select>
+
+    <delete id="unlink">
+        DELETE FROM hydra_uofs_fat_chunk_location
+        WHERE guid=#{location} AND volume_guid=#{volume} AND chunk_guid=#{chunk} AND BINARY object_key=#{key} AND
+        length_bytes=#{length}
+    </delete>
+
+    <update id="rollbackItem">
+        UPDATE hydra_uofs_journal_item
+        SET item_status='ROLLED_BACK'
+        WHERE journal_guid=#{journal} AND location_guid=#{location} AND item_type='OBJECT' AND
+        item_status='APPLIED'
+    </update>
+
+    <delete id="cancel">
+        DELETE FROM hydra_volume_capacity_reservation
+        WHERE guid=#{reservation} AND volume_guid=#{volume} AND status='RESERVED' AND file_guid=#{file} AND
+        chunk_guid=#{chunk} AND BINARY object_key=#{key} AND length_bytes=#{length}
+    </delete>
+
+    <select id="exists" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM hydra_volume_capacity_reservation
+        WHERE guid=#{reservation}
+    </select>
+
+    <select id="publishedBytes" resultType="java.lang.Long" useCache="false">
+        SELECT COALESCE(SUM(length_bytes),0)
+        FROM hydra_uofs_fat_chunk_location
+        WHERE volume_guid=#{volume}
+    </select>
+
+    <select id="pending" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM hydra_volume_capacity_reservation
+        WHERE volume_guid=#{volume}
+        LIMIT 1
+    </select>
+
+    <select id="page" resultType="com.pinecone.hydra.storage.transaction.projection.ReservationCursor" useCache="false">
+        SELECT id, guid, volume_guid
+        FROM hydra_volume_capacity_reservation
+        WHERE status='RESERVED' AND id&gt;#{after}
+        ORDER BY id
+        LIMIT 64
+    </select>
+
+    <select id="expired" resultType="com.pinecone.hydra.storage.transaction.projection.ReservationCursor" useCache="false">
+        SELECT id, guid, volume_guid
+        FROM hydra_volume_capacity_reservation
+        WHERE status='RESERVED' AND update_time&lt;DATE_SUB(NOW(), INTERVAL #{seconds} SECOND)
+        ORDER BY update_time, id
+        LIMIT 64
+    </select>
+
+    <update id="touch">
+        UPDATE hydra_volume_capacity_reservation
+        SET update_time=NOW()
+        WHERE guid=#{reservation}
+    </update>
+
+</mapper>

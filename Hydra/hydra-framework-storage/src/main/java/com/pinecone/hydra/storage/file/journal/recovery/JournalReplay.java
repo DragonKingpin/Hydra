@@ -16,7 +16,7 @@ import com.pinecone.hydra.storage.file.journal.JournalPayloadParser;
 import com.pinecone.hydra.storage.file.journal.JournalPayloads;
 import com.pinecone.hydra.storage.file.journal.JournalStatus;
 import com.pinecone.hydra.storage.file.journal.JournalType;
-import com.pinecone.hydra.storage.file.source.CompositionScope;
+import com.pinecone.hydra.storage.transaction.StorageTransactionScope;
 import com.pinecone.hydra.storage.file.source.FileMasterManipulator;
 import com.pinecone.hydra.storage.volume.UniformVolumeManager;
 import com.pinecone.hydra.storage.volume.VolumeManager;
@@ -71,10 +71,10 @@ public final class JournalReplay {
                     && file.getCrc32Xor() == this.mCrc;
         }
 
-        void restore( CompositionScope tx, Journal journal ) {
-            tx.requireOne( "UPDATE hydra_uofs_files SET definition_size=?,logic_size=?,physical_size=?,checksum=?,"
-                    + "crc32_xor=? WHERE guid=? AND bucket_guid=?", this.mSize, this.mLogic, this.mPhysical,
-                    this.mChecksum, this.mCrc, journal.getFileGuid(), journal.getBucketGuid() );
+        void restore( StorageTransactionScope tx, Journal journal ) {
+            tx.requireOne( tx.replay().restoreImage(
+                    this.mSize, this.mLogic, this.mPhysical, this.mChecksum, this.mCrc,
+                    journal.getFileGuid(), journal.getBucketGuid() ) );
         }
     }
 
@@ -148,9 +148,8 @@ public final class JournalReplay {
     }
 
     private void checkLatest( Journal journal ) {
-        boolean newer = this.mStore.compositionTransaction( tx -> tx.first(
-                "SELECT 1 FROM hydra_uofs_journal WHERE file_guid=? AND id>? LIMIT 1", r -> 1,
-                journal.getFileGuid(), journal.getId() ) != null );
+        boolean newer = this.mStore.storageTransaction(
+                tx -> tx.replay().hasSuccessor( journal.getFileGuid(), journal.getId() ) != null );
         require( !newer );
     }
 
@@ -168,10 +167,9 @@ public final class JournalReplay {
         require( bytes > 0 && this.mData.read( location, bytes - 1, 1, OutputStream.nullOutputStream() ) == 1 );
     }
 
-    private void finish( CompositionScope tx, Journal journal, boolean commit ) {
+    private void finish( StorageTransactionScope tx, Journal journal, boolean commit ) {
         if ( !commit ) {
-            tx.update( "UPDATE hydra_uofs_journal_item SET item_status='ROLLED_BACK' WHERE journal_guid=?",
-                    journal.getGuid() );
+            tx.replay().rollbackItems( journal.getGuid() );
         }
         String status;
         if ( commit ) {
@@ -180,10 +178,9 @@ public final class JournalReplay {
         else {
             status = "ABORTED";
         }
-        tx.requireOne( "UPDATE hydra_uofs_journal SET journal_status=?,commit_time=IF(?,NOW(),NULL),error_message=NULL "
-                + "WHERE guid=? AND file_guid=? AND bucket_guid=? AND journal_status=?",
-                status, commit, journal.getGuid(), journal.getFileGuid(),
-                journal.getBucketGuid(), journal.getJournalStatus().name() );
+        tx.requireOne( tx.replay().finish(
+                status, commit, journal.getGuid(), journal.getFileGuid(), journal.getBucketGuid(),
+                journal.getJournalStatus().name() ) );
     }
 
     public void verifyCommit( Journal journal ) throws IOException {
@@ -228,7 +225,7 @@ public final class JournalReplay {
             require( offset == after.mSize && offset >= prefix && checksum == after.mChecksum && crc == after.mCrc );
         }
         require( items.empty() );
-        this.mStore.compositionTransaction( tx -> {
+        this.mStore.storageTransaction( tx -> {
             this.finish( tx, journal, true );
             return null;
         } );
@@ -239,7 +236,7 @@ public final class JournalReplay {
         boolean clean = items.empty() && !items.mCleanup && items.mNode == null;
         if ( journal.getJournalStatus() == JournalStatus.PREPARED || clean ) {
             require( clean );
-            this.mStore.compositionTransaction( tx -> {
+            this.mStore.storageTransaction( tx -> {
                 this.finish( tx, journal, false );
                 return null;
             } );
@@ -324,18 +321,17 @@ public final class JournalReplay {
                 this.mVolumes.release( location );
             }
         }
-        this.mStore.compositionTransaction( tx -> {
+        this.mStore.storageTransaction( tx -> {
             require( JournalHandoff.owner( tx, journal ) == JournalHandoff.Owner.LIVE );
             for ( var location : releases ) {
                 if ( location.getLocationType() == FileChunkLocationType.VOLUME_BLOCK_EXTENT ) {
-                    tx.requireOne( "DELETE FROM hydra_uofs_fat_chunk_location WHERE guid=? AND chunk_guid=? AND bucket_guid=?",
-                            location.getGuid(), location.getChunkGuid(), journal.getBucketGuid() );
+                    tx.requireOne(
+                            tx.replay().removeLocation( location.getGuid(), location.getChunkGuid(), journal.getBucketGuid() ) );
                 }
             }
             for ( var chunk : tail ) {
-                tx.requireOne( "DELETE FROM hydra_uofs_fat_chunk WHERE guid=? AND bucket_guid=? AND file_guid=? "
-                        + "AND NOT EXISTS (SELECT 1 FROM hydra_uofs_fat_chunk_location WHERE chunk_guid=?)",
-                        chunk.getGuid(), journal.getBucketGuid(), journal.getFileGuid(), chunk.getGuid() );
+                tx.requireOne(
+                        tx.replay().removeChunk( chunk.getGuid(), journal.getBucketGuid(), journal.getFileGuid() ) );
             }
             old.restore( tx, journal );
             this.finish( tx, journal, false );

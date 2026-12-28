@@ -1,22 +1,22 @@
 package com.pinecone.hydra.storage.file.composition;
 
-import com.pinecone.hydra.storage.file.journal.recovery.JournalHandoff;
-import com.pinecone.hydra.storage.file.reclaim.FileReclaimer;
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.hydra.storage.bucket.Bucket;
 import com.pinecone.hydra.storage.file.KOMFileSystem;
 import com.pinecone.hydra.storage.file.PublicationParents;
-import com.pinecone.hydra.storage.file.remove.ParentPruneMode;
-import com.pinecone.hydra.storage.file.remove.ParentPruning;
 import com.pinecone.hydra.storage.file.entity.ElementNode;
 import com.pinecone.hydra.storage.file.entity.FileNode;
 import com.pinecone.hydra.storage.file.entity.GenericFileNode;
 import com.pinecone.hydra.storage.file.external.ExternalFile;
-import com.pinecone.hydra.storage.file.source.CompositionScope;
+import com.pinecone.hydra.storage.file.journal.recovery.JournalHandoff;
+import com.pinecone.hydra.storage.file.reclaim.FileReclaimer;
+import com.pinecone.hydra.storage.file.remove.ParentPruneMode;
+import com.pinecone.hydra.storage.file.remove.ParentPruning;
 import com.pinecone.hydra.storage.file.source.FileMasterManipulator;
 import com.pinecone.hydra.storage.file.staging.StagingFileSegment;
 import com.pinecone.hydra.storage.file.transmit.channel.UFileChannel;
 import com.pinecone.hydra.storage.file.transmit.channel.UFileOpenOption;
+import com.pinecone.hydra.storage.transaction.StorageTransactionScope;
 import com.pinecone.hydra.storage.volume.VolumeManager;
 import com.pinecone.hydra.storage.volume.core.VolumeMappingMode;
 import com.pinecone.hydra.system.ko.UOIUtils;
@@ -46,8 +46,6 @@ import java.util.function.Function;
 
 /** Single-writer UOFS composition. No protocol identifiers or protocol checksums live here. */
 public final class FileCompositionService {
-    private static final String SEGMENTS = "SELECT guid,file_guid,storage_key,storage_identity,offset_bytes,length_bytes,status "
-            + "FROM hydra_uofs_staging_file_segment WHERE composition_guid=? AND bucket_guid=?";
     private final KOMFileSystem mFs;
     private final VolumeManager mVolumes;
     private final FileMasterManipulator mStore;
@@ -70,10 +68,8 @@ public final class FileCompositionService {
                 value.getBytes( StandardCharsets.UTF_8 ) ) + ":";
     }
 
-    private String verifyBinding( CompositionScope tx ) {
-        String proof = tx.first( "SELECT ext_config FROM hydra_uofs_journal WHERE guid=? AND bucket_guid=? "
-                + "AND journal_type='COMPOSE' AND journal_status='WRITING' FOR UPDATE",
-                row -> row.getString( 1 ), this.mOperation, this.mBucket );
+    private String verifyBinding( StorageTransactionScope tx ) {
+        String proof = tx.composition().binding( this.mOperation, this.mBucket );
         if ( proof != null && !proof.startsWith( this.binding() ) ) {
             throw new IllegalStateException( "Composition storage changed." );
         }
@@ -101,30 +97,27 @@ public final class FileCompositionService {
         }
     }
 
-    public void begin( CompositionScope tx ) {
-        String state = tx.first( "SELECT bucket_status FROM hydra_uofs_bucket WHERE guid=? FOR UPDATE",
-                r -> r.getString( 1 ), this.mBucket );
+    public void begin( StorageTransactionScope tx ) {
+        String state = tx.lifecycle().lockStatus( this.mBucket );
         if ( !"READY".equals( state ) ) {
             throw new IllegalStateException( "Bucket unavailable." );
         }
-        tx.requireOne( "INSERT INTO hydra_uofs_journal (guid,bucket_guid,journal_type,journal_status,path,begin_time,ext_config) "
-                + "VALUES (?,?,'COMPOSE','WRITING',?,NOW(),?)", this.mOperation, this.mBucket, this.mPath, this.binding() );
+        tx.requireOne( tx.composition().begin( this.mOperation, this.mBucket, this.mPath, this.binding() ) );
     }
 
-    public String state( CompositionScope tx ) {
-        return tx.first( "SELECT journal_status FROM hydra_uofs_journal WHERE guid=? AND bucket_guid=? "
-                + "AND journal_type='COMPOSE' AND BINARY path=? FOR UPDATE", r -> r.getString( 1 ), this.mOperation, this.mBucket, this.mPath );
+    public String state( StorageTransactionScope tx ) {
+        return tx.composition().lockState( this.mOperation, this.mBucket, this.mPath );
     }
 
-    static void insertDetached( CompositionScope tx, GenericFileNode node ) {
-        tx.files.insertDetachedNode( node.getGuid(), node.getBucketGuid(),
+    static void insertDetached( StorageTransactionScope tx, GenericFileNode node ) {
+        tx.files().insertDetachedNode( node.getGuid(), node.getBucketGuid(),
                 UOIUtils.createLocalJavaClass( GenericFileNode.class.getName() ).toString() );
-        tx.files.insert( node );
+        tx.files().insert( node );
     }
 
     private StagingFileSegment allocate( long length, boolean candidate ) {
         String id = UUID.randomUUID().toString();
-        return this.mStore.compositionTransaction( tx -> {
+        return this.mStore.storageTransaction( tx -> {
             if ( !"WRITING".equals( this.state( tx ) ) ) {
                 throw new IllegalStateException( "The composition is not writable." );
             }
@@ -148,9 +141,7 @@ public final class FileCompositionService {
                     tail = null;
                 }
                 else {
-                    tail = tx.first( SEGMENTS
-                            + " AND status!='CANDIDATE' ORDER BY offset_bytes+length_bytes DESC LIMIT 1",
-                            StagingFileSegment::new, this.mOperation, this.mBucket );
+                    tail = tx.composition().lastSegment( this.mOperation, this.mBucket );
                 }
                 try {
                     if ( tail != null ) {
@@ -165,8 +156,8 @@ public final class FileCompositionService {
                             parents.stage();
                             String created = parents.rollbackProof();
                             if ( !created.isEmpty() ) {
-                                tx.requireOne( "UPDATE hydra_uofs_journal SET ext_config=? WHERE guid=? AND journal_status='WRITING'",
-                                        this.binding() + created, this.mOperation );
+                                tx.requireOne(
+                                        tx.composition().recordParents( this.binding() + created, this.mOperation ) );
                             }
                             identity = NativeComposition.create( storage );
                             parents.committed();
@@ -187,13 +178,10 @@ public final class FileCompositionService {
             if ( candidate ) {
                 status = "CANDIDATE";
             }
-            tx.requireOne( "INSERT INTO hydra_uofs_staging_file_segment (guid,composition_guid,bucket_guid,storage_type,"
-                    + "file_guid,storage_key,storage_identity,offset_bytes,length_bytes,status,expire_time) "
-                    + "VALUES (?,?,?,?,?,?,?,?,?,?,DATE_ADD(NOW(), INTERVAL ? HOUR))",
-                    id, this.mOperation, this.mBucket, storageType, file,
-                    storageKey, identity, offset, length, status,
-                    this.mFs.getConfig().getReclaimPolicy().mnSegmentHours );
-            return tx.first( SEGMENTS + " AND guid=?", StagingFileSegment::new, this.mOperation, this.mBucket, id );
+            tx.requireOne( tx.composition().insertSegment(
+                    id, this.mOperation, this.mBucket, storageType, file, storageKey, identity, offset,
+                    length, status, this.mFs.getConfig().getReclaimPolicy().mnSegmentHours ) );
+            return tx.composition().segment( this.mOperation, this.mBucket, id );
         } );
     }
 
@@ -226,19 +214,17 @@ public final class FileCompositionService {
         return segment.guid;
     }
 
-    public void seal( CompositionScope tx, String id ) {
-        tx.requireOne( "UPDATE hydra_uofs_staging_file_segment SET status='SEALED' WHERE guid=? AND composition_guid=? "
-                + "AND bucket_guid=? AND status='WRITING'", id, this.mOperation, this.mBucket );
+    public void seal( StorageTransactionScope tx, String id ) {
+        tx.requireOne( tx.composition().seal( id, this.mOperation, this.mBucket ) );
     }
 
-    public void reserve( CompositionScope tx, String id ) {
-        tx.requireOne( "UPDATE hydra_uofs_staging_file_segment SET status='RESERVED' WHERE guid=? AND composition_guid=? "
-                + "AND bucket_guid=? AND status='SEALED'", id, this.mOperation, this.mBucket );
+    public void reserve( StorageTransactionScope tx, String id ) {
+        tx.requireOne( tx.composition().reserve( id, this.mOperation, this.mBucket ) );
     }
 
-    private List<StagingFileSegment> segments( String suffix ) {
-        return this.mStore.compositionTransaction( tx -> tx.list( SEGMENTS + suffix,
-                StagingFileSegment::new, this.mOperation, this.mBucket ) );
+    private List<StagingFileSegment> segments( boolean reserved ) {
+        return this.mStore.storageTransaction(
+                tx -> tx.composition().segments( this.mOperation, this.mBucket, reserved ) );
     }
 
     public static final class Prepared {
@@ -252,7 +238,7 @@ public final class FileCompositionService {
 
     public Prepared prepare( List<String> ids, Function<String, OutputStream> observers ) throws IOException {
         Map<String, StagingFileSegment> byId = new HashMap<>();
-        for ( StagingFileSegment s : this.segments( " AND status='RESERVED'" ) ) {
+        for ( StagingFileSegment s : this.segments( true ) ) {
             byId.put( s.guid, s );
         }
         List<StagingFileSegment> ordered = new ArrayList<>();
@@ -364,11 +350,9 @@ public final class FileCompositionService {
             }
             StagingFileSegment candidate = plan.candidate;
             NativeReceipt receipt = NativeReceipt.prepare( candidate, this.mNative, szDigest, attribute );
-            int claimed = this.mStore.compositionTransaction( tx -> {
+            int claimed = this.mStore.storageTransaction( tx -> {
                 this.verifyBinding( tx );
-                return tx.update( "UPDATE hydra_uofs_journal SET journal_status='COMMITTING',"
-                        + "ext_config=? WHERE guid=? AND journal_type='COMPOSE' AND journal_status='WRITING'",
-                        receipt.serialize(), this.mOperation );
+                return tx.composition().claimPublication( receipt.serialize(), this.mOperation );
             } );
             if ( claimed != 1 ) {
                 throw new IOException( "Invalid publication claim." );
@@ -392,14 +376,13 @@ public final class FileCompositionService {
             if ( old != null ) {
                 this.mFs.invalidateFilePath( relative, old.getGuid() );
             }
-            this.mStore.compositionTransaction( tx -> {
+            this.mStore.storageTransaction( tx -> {
                 if ( !"WRITING".equals( this.state( tx ) ) ) {
                     throw new IllegalStateException( "Composition already closed." );
                 }
                 this.verifyBinding( tx );
                 GUID id = fat.publish( tx, plan.ordered, GUIDs.GUID128( this.mOperation ) );
-                tx.update( "UPDATE hydra_uofs_journal SET ext_config=? WHERE guid=? AND journal_type='COMPOSE'",
-                        attribute, this.mOperation );
+                tx.composition().recordAttribute( attribute, this.mOperation );
                 this.commit( tx, id, "WRITING" );
                 return null;
             } );
@@ -411,7 +394,7 @@ public final class FileCompositionService {
     }
 
     private void commitNative( NativeReceipt receipt ) {
-        this.mStore.<Void>compositionTransaction( tx -> {
+        this.mStore.<Void>storageTransaction( tx -> {
             GUID key = null;
             if ( !receipt.legacy() ) {
                 key = GUIDs.GUID128( receipt.lookup( this.mBucket.toString(), this.mPath ) );
@@ -431,10 +414,8 @@ public final class FileCompositionService {
             return null;
         }
         GUID key = GUIDs.GUID128( NativeReceipt.lookup( bucket.toString(), szPath, stamp ) );
-        String value = fs.getFileMasterManipulator().compositionTransaction( tx -> tx.first(
-                "SELECT ext_config FROM hydra_uofs_journal WHERE bucket_guid=? AND file_guid=? AND BINARY path=? "
-                        + "AND journal_type='COMPOSE' AND journal_status='COMMITTED' ORDER BY id DESC LIMIT 1",
-                row -> row.getString( 1 ), bucket, key, szPath ) );
+        String value = fs.getFileMasterManipulator().storageTransaction(
+                tx -> tx.composition().externalAttribute( bucket, key, szPath ) );
         if ( value == null ) {
             return NativeComposition.previousAttribute( path );
         }
@@ -453,28 +434,25 @@ public final class FileCompositionService {
         if ( !( file instanceof FileNode ) ) {
             return null;
         }
-        return fs.getFileMasterManipulator().compositionTransaction( tx -> tx.first(
-                "SELECT ext_config FROM hydra_uofs_journal WHERE file_guid=? AND journal_type='COMPOSE' "
-                        + "AND journal_status='COMMITTED' LIMIT 1", row -> row.getString( 1 ), file.getGuid() ) );
+        return fs.getFileMasterManipulator().storageTransaction(
+                tx -> tx.composition().fileAttribute( file.getGuid() ) );
     }
 
-    private void commit( CompositionScope tx, GUID id, String expected ) {
-        tx.requireOne( "UPDATE hydra_uofs_journal SET journal_status='COMMITTED',commit_time=NOW(),file_guid=? "
-                + "WHERE guid=? AND journal_type='COMPOSE' AND journal_status=?", id, this.mOperation, expected );
+    private void commit( StorageTransactionScope tx, GUID id, String expected ) {
+        tx.requireOne( tx.composition().commitPublication( id, this.mOperation, expected ) );
     }
 
     /** Run exclusively after interruption. Uncertain native publication stays pinned. */
     public String reconcile() throws IOException {
-        String state = this.mStore.compositionTransaction( this::state );
+        String state = this.mStore.storageTransaction( this::state );
         if ( !"COMMITTING".equals( state ) || this.mNative == null ) {
             return state;
         }
-        String proof = this.mStore.compositionTransaction( tx -> tx.first(
-                "SELECT ext_config FROM hydra_uofs_journal WHERE guid=? AND bucket_guid=? AND journal_type='COMPOSE' "
-                        + "AND journal_status='COMMITTING' AND BINARY path=?", row -> row.getString( 1 ), this.mOperation, this.mBucket, this.mPath ) );
+        String proof = this.mStore.storageTransaction(
+                tx -> tx.composition().publicationProof( this.mOperation, this.mBucket, this.mPath ) );
         NativeReceipt receipt = NativeReceipt.parse( proof );
-        StagingFileSegment candidate = this.mStore.compositionTransaction( tx -> tx.first( SEGMENTS + " AND guid=?",
-                StagingFileSegment::new, this.mOperation, this.mBucket, receipt.mszCandidate ) );
+        StagingFileSegment candidate = this.mStore.storageTransaction(
+                tx -> tx.composition().segment( this.mOperation, this.mBucket, receipt.mszCandidate ) );
         if ( candidate == null || candidate.storage == null || !candidate.storage.getParent().equals( this.mNative.getParent() ) ) {
             return state;
         }
@@ -486,28 +464,27 @@ public final class FileCompositionService {
         return state;
     }
 
-    public void unreserve( CompositionScope tx ) {
+    public void unreserve( StorageTransactionScope tx ) {
         if ( !"WRITING".equals( this.state( tx ) ) ) {
             throw new IllegalStateException( "Cannot unwind a published composition." );
         }
-        tx.update( "UPDATE hydra_uofs_staging_file_segment SET status='SEALED' WHERE composition_guid=? "
-                + "AND status='RESERVED'", this.mOperation );
+        tx.composition().releaseReservations( this.mOperation );
     }
 
     /** Caller has excluded writers. Only private objects are released, never a published path. */
     public void collect( Set<String> keep, boolean abort ) throws IOException {
-        String state = this.mStore.compositionTransaction( this::state );
+        String state = this.mStore.storageTransaction( this::state );
         if ( state == null || "COMMITTING".equals( state ) || ( abort && !"WRITING".equals( state ) && !"ABORTED".equals( state ) ) ) {
             throw new IOException( "Composition still pending." );
         }
         String rollback;
         if ( abort && "WRITING".equals( state ) ) {
-            rollback = this.mStore.compositionTransaction( this::verifyBinding );
+            rollback = this.mStore.storageTransaction( this::verifyBinding );
         }
         else {
             rollback = "";
         }
-        List<StagingFileSegment> all = this.segments( "" );
+        List<StagingFileSegment> all = this.segments( false );
         Set<Path> retained = new HashSet<>();
         for ( StagingFileSegment s : all ) {
             if ( keep.contains( s.guid ) && s.storage != null ) {
@@ -525,7 +502,7 @@ public final class FileCompositionService {
                 GUID id = GUIDs.GUID128( s.file );
                 if ( this.mStore.getFileManipulator().getFileNodeByGuid( id ) != null ) {
                     this.file( s );
-                    this.mStore.compositionTransaction( tx -> {
+                    this.mStore.storageTransaction( tx -> {
                         JournalHandoff.requireSettled( tx, id );
                         return null;
                     } );
@@ -535,20 +512,18 @@ public final class FileCompositionService {
             else if ( !retained.contains( s.storage ) && !Files.notExists( s.storage, LinkOption.NOFOLLOW_LINKS ) ) {
                 NativeComposition.discard( s, this.mNative );
             }
-            this.mStore.compositionTransaction( tx -> {
+            this.mStore.storageTransaction( tx -> {
                 if ( s.file != null ) {
                     JournalHandoff.finish( tx, GUIDs.GUID128( s.file ), this.mBucket, JournalHandoff.Owner.SEGMENT );
                 }
-                return tx.update( "DELETE FROM hydra_uofs_staging_file_segment WHERE guid=? AND composition_guid=?",
-                        s.guid, this.mOperation );
+                return tx.composition().deleteSegment( s.guid, this.mOperation );
             } );
         }
         if ( abort ) {
             if ( this.mNative != null && !rollback.isEmpty() ) {
                 new ParentPruning( this.mFs, ParentPruneMode.PRUNE_EMPTY ).rollbackNative( this.mPath, this.mNative, rollback );
             }
-            this.mStore.compositionTransaction( tx -> tx.update( "UPDATE hydra_uofs_journal SET journal_status='ABORTED',ext_config=NULL "
-                    + "WHERE guid=? AND journal_type='COMPOSE' AND journal_status='WRITING'", this.mOperation ) );
+            this.mStore.storageTransaction( tx -> tx.composition().abort( this.mOperation ) );
         }
     }
 }

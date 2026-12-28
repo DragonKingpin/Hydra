@@ -10,6 +10,7 @@ import com.walnut.odin.patrol.RunningExecPatrolEntry;
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 @IbatisDataAccessObject
 public interface InstanceExecMapper {
@@ -21,6 +22,12 @@ public interface InstanceExecMapper {
     InstanceExec queryByInstanceGuid( @Param( "instanceGuid" ) GUID instanceGuid );
 
     List<InstanceExec> fetchByInstanceGuid( @Param( "instanceGuid" ) GUID instanceGuid );
+
+    /** Match either (processor, process) or (instance, sequence, retry) within a System.nanoTime() deadline. */
+    List<InstanceExec> fetchByExecutionIdentities(
+            @Param( "identities" ) Collection<Map<String, Object>> identities,
+            @Param( "deadlineNanos" ) long deadlineNanos
+    );
 
     List<InstanceExec> fetchByTaskGuids( @Param( "taskGuids" ) Collection<GUID> taskGuids );
 

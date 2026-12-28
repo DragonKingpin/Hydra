@@ -365,16 +365,15 @@ public class GenericStorageLifecycleService implements StorageLifecycleService, 
             plan.addAction( "ALREADY_DELETED", "Bucket is already purged.", 0L );
             return;
         }
-        boolean retry = "DELETING".equals( bucket.getStatus() ) && this.fileMasterManipulator().compositionTransaction(
-                tx -> tx.first( "SELECT 1 FROM hydra_storage_lifecycle_task WHERE target_guid=? AND task_type=? "
-                        + "AND status='FAILED' AND result_snapshot=? LIMIT 1",
-                        row -> 1, bucket.getGuid(), request.getTaskType().name(), BucketActivity.ADMITTED ) != null );
+        boolean retry = "DELETING".equals( bucket.getStatus() ) && this.fileMasterManipulator().storageTransaction(
+                tx -> tx.lifecycle().failedTask(
+                        bucket.getGuid(), request.getTaskType().name(), BucketActivity.ADMITTED ) != null );
         if ( !"READY".equals( bucket.getStatus() ) && !retry ) {
             plan.addBlocker( "BUCKET_NOT_READY", "Bucket is unavailable for this operation.", 1L );
             return;
         }
         try {
-            this.fileMasterManipulator().compositionTransaction( tx -> {
+            this.fileMasterManipulator().storageTransaction( tx -> {
                 BucketActivity.check( this.mFileSystem, tx, bucket.getGuid() );
                 return null;
             } );
@@ -410,8 +409,8 @@ public class GenericStorageLifecycleService implements StorageLifecycleService, 
         if ( mountCount > 0L ) {
             plan.addBlocker( "MOUNT_REFERENCE", "Logical volume still has active mount records.", mountCount );
         }
-        long reservations = this.fileMasterManipulator().compositionTransaction( tx -> tx.first(
-                "SELECT COUNT(*) FROM hydra_volume_capacity_reservation WHERE volume_guid=?", row -> row.getLong( 1 ), volumeGuid ) );
+        long reservations = this.fileMasterManipulator().storageTransaction(
+                tx -> tx.lifecycle().reservationCount( volumeGuid ) );
         if ( reservations > 0L ) {
             plan.addBlocker( "CAPACITY_RESERVATION", "Volume has pending capacity reservations.", reservations );
         }

@@ -1,13 +1,15 @@
 package com.pinecone.hydra.storage.file.source;
 
-import java.util.function.Function;
-
 import com.pinecone.hydra.storage.bucket.source.BucketManipulator;
 import com.pinecone.hydra.storage.file.fat.source.FileChunkLocationManipulator;
 import com.pinecone.hydra.storage.file.fat.source.FileChunkManipulator;
 import com.pinecone.hydra.storage.file.journal.source.JournalItemManipulator;
 import com.pinecone.hydra.storage.file.journal.source.JournalManipulator;
+import com.pinecone.hydra.storage.transaction.StorageExtension;
+import com.pinecone.hydra.storage.transaction.StorageTransaction;
 import com.pinecone.hydra.system.ko.driver.KOIMasterManipulator;
+
+import java.util.function.Function;
 
 public interface FileMasterManipulator extends KOIMasterManipulator {
 
@@ -17,8 +19,12 @@ public interface FileMasterManipulator extends KOIMasterManipulator {
         throw new UnsupportedOperationException( "Transactional file publication is not available." );
     }
 
-    default <T> T compositionTransaction( Function<CompositionScope, T> action ) {
-        throw new UnsupportedOperationException( "Composition is unavailable." );
+    default void registerStorageExtension( StorageExtension<?> extension ) {
+        throw new UnsupportedOperationException( "Storage extensions are unavailable." );
+    }
+
+    default <T> T storageTransaction( StorageTransaction<T> action ) {
+        throw new UnsupportedOperationException( "Storage transactions are unavailable." );
     }
 
     FolderManipulator                   getFolderManipulator();

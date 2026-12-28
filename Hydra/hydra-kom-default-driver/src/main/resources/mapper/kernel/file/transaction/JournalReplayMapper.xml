@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.pinecone.hydra.file.ibatis.transaction.JournalReplayMapper">
+
+    <update id="restoreImage">
+        UPDATE hydra_uofs_files
+        SET definition_size=#{size}, logic_size=#{logical}, physical_size=#{physical}, checksum=#{checksum},
+        crc32_xor=#{crc}
+        WHERE guid=#{file} AND bucket_guid=#{bucket}
+    </update>
+
+    <select id="hasSuccessor" resultType="java.lang.Integer" useCache="false">
+        SELECT 1
+        FROM hydra_uofs_journal
+        WHERE file_guid=#{file} AND id&gt;#{after}
+        LIMIT 1
+    </select>
+
+    <update id="rollbackItems">
+        UPDATE hydra_uofs_journal_item
+        SET item_status='ROLLED_BACK'
+        WHERE journal_guid=#{journal}
+    </update>
+
+    <update id="finish">
+        UPDATE hydra_uofs_journal
+        SET journal_status=#{status}, commit_time=IF(#{commit}, NOW(), NULL), error_message=NULL
+        WHERE guid=#{journal} AND file_guid=#{file} AND bucket_guid=#{bucket} AND journal_status=#{expected}
+    </update>
+
+    <delete id="removeLocation">
+        DELETE FROM hydra_uofs_fat_chunk_location
+        WHERE guid=#{location} AND chunk_guid=#{chunk} AND bucket_guid=#{bucket}
+    </delete>
+
+    <delete id="removeChunk">
+        DELETE FROM hydra_uofs_fat_chunk
+        WHERE guid=#{chunk} AND bucket_guid=#{bucket} AND file_guid=#{file} AND NOT EXISTS (SELECT 1
+        FROM hydra_uofs_fat_chunk_location
+        WHERE chunk_guid=#{chunk})
+    </delete>
+
+    <select id="highWater" resultType="java.lang.Long" useCache="false">
+        SELECT COALESCE(MAX(id),0)
+        FROM hydra_uofs_journal
+    </select>
+
+    <select id="pending" resultType="com.pinecone.framework.util.id.GUID" useCache="false">
+        SELECT guid
+        FROM hydra_uofs_journal
+        WHERE journal_status IN ('PREPARED','WRITING','COMMITTING') AND id&gt;#{after} AND id&lt;=#{through} AND
+        journal_type&lt;&gt;'COMPOSE'
+        ORDER BY id
+        LIMIT 64
+    </select>
+
+    <update id="markBlocked">
+        UPDATE hydra_uofs_journal
+        SET error_message=#{error}
+        WHERE guid=#{journal} AND journal_status=#{expected}
+    </update>
+
+</mapper>

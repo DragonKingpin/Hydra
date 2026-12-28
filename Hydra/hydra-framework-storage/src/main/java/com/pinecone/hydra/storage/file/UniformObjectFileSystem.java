@@ -4,6 +4,7 @@ import com.pinecone.hydra.system.ko.kom.lookup.ChildNameLookup;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.time.LocalDateTime;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -45,6 +46,8 @@ import com.pinecone.hydra.storage.file.external.ExternalFile;
 import com.pinecone.hydra.storage.file.external.ExternalFolder;
 import com.pinecone.hydra.storage.file.external.NativeExternalFileChannel;
 import com.pinecone.hydra.storage.file.mutation.FileMutationObserver;
+import com.pinecone.hydra.storage.file.mutation.FileNamespaceInstrument;
+import com.pinecone.hydra.storage.file.mutation.GenericFileNamespaceInstrument;
 import com.pinecone.hydra.storage.file.external.TitanExternalFileSystemInstrument;
 import com.pinecone.hydra.storage.file.entity.FSNodeAllotment;
 import com.pinecone.hydra.storage.file.entity.FileNode;
@@ -119,6 +122,12 @@ import com.pinecone.slime.map.indexable.IndexableMapQuerier;
  */
 public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFileSystem {
     private volatile FileMutationObserver mObserver = FileMutationObserver.DISABLED;
+    private final FileNamespaceInstrument mNamespace;
+
+    @Override
+    public FileNamespaceInstrument namespaceInstrument() {
+        return this.mNamespace;
+    }
 
     @Override
     public FileMutationObserver mutations() {
@@ -172,6 +181,7 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
         super( superiorProcess, masterManipulator, fileSystemConfig, parent, name, guidAllocator );
 
         this.initCore( masterManipulator );
+        this.mNamespace = new GenericFileNamespaceInstrument( this.fileMasterManipulator );
         this.initInstrumentEtManipulators();
         this.initFatChunkInstrument();
         this.initJournalInstrument( hosted );
@@ -486,6 +496,45 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
 
     public FileSystemOperatorFactory getOperatorFactory() {
         return (FileSystemOperatorFactory) this.operatorFactory;
+    }
+
+    @Override
+    protected TreeNodeOperator getOperatorByGuid( GUID guid ) {
+        ImperialTreeNode node = this.imperialTree.getNode( guid );
+        if ( node == null ) {
+            return null;
+        }
+        // Internal symbolic nodes take a manipulator, not a file system constructor argument.
+        FileSystemOperatorFactory factory = this.getOperatorFactory();
+        String metaType = factory.getMetaType( node.getType().getObjectName() );
+        TreeNodeOperator operator = metaType == null ? null : factory.getOperator( metaType );
+        return operator != null ? operator : super.getOperatorByGuid( guid );
+    }
+
+    @Override
+    public void updateLinkTag( GUID tagGuid, String tagName ) {
+        this.changeLinkTag( tagGuid, () -> super.updateLinkTag( tagGuid, tagName ) );
+    }
+
+    @Override
+    public void removeReparseLink( GUID tagGuid ) {
+        this.changeLinkTag( tagGuid, () -> super.removeReparseLink( tagGuid ) );
+    }
+
+    private void changeLinkTag( GUID tagGuid, Runnable change ) {
+        var lock = UofsPublication.namespace().writeLock();
+        lock.lock();
+        try {
+            // Cached paths point at the target, not the tag. Invalidate before losing the edge.
+            GUID target = this.imperialTree.getOriginalGuid( tagGuid );
+            if ( target != null ) {
+                this.removeCachePathRecursively( target );
+            }
+            change.run();
+        }
+        finally {
+            lock.unlock();
+        }
     }
 
     @Override
@@ -1075,11 +1124,15 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
     }
 
     protected void removeCachePathRecursively( GUID guid ) {
-        this.imperialTree.removeCachePath( guid );
-        List<TreeNode> children = this.getChildren( guid );
-        for ( TreeNode child : children ) {
-            if ( child != null && child.getGuid() != null ) {
-                this.removeCachePathRecursively( child.getGuid() );
+        // A directory can be reachable through multiple links, including a link to an ancestor.
+        Set<GUID> visited = new HashSet<>();
+        ArrayDeque<GUID> pending = new ArrayDeque<>();
+        pending.push( guid );
+        while ( !pending.isEmpty() ) {
+            GUID current = pending.pop();
+            if ( visited.add( current ) ) {
+                this.imperialTree.removeCachePath( current );
+                pending.addAll( this.imperialTree.fetchChildrenGuids( current ) );
             }
         }
     }

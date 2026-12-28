@@ -134,6 +134,30 @@
         LIMIT 1
     </select>
 
+    <select id="fetchByExecutionIdentities" resultMap="InstanceExecMap" useCache="false" flushCache="true"
+            lang="com.walnut.odin.task.mapper.ExecutionDeadlineLanguageDriver">
+        SELECT id, task_guid, instance_guid, sequence_cnt, current_retry_number,
+               executed_processor, process_guid, exec_state, start_time, run_time, finish_time, image_path
+        FROM odin_task_instance_exec
+        WHERE
+        <choose>
+            <when test="identities != null and identities.size &gt; 0">
+                <foreach collection="identities" item="identity" separator=" OR ">
+                    <choose>
+                        <when test="identity.processGuid != null">
+                            (executed_processor = #{identity.executedProcessor} AND process_guid = #{identity.processGuid})
+                        </when>
+                        <otherwise>
+                            (instance_guid = #{identity.instanceGuid} AND sequence_cnt = #{identity.sequenceCnt}
+                             AND current_retry_number = #{identity.currentRetryNumber})
+                        </otherwise>
+                    </choose>
+                </foreach>
+            </when>
+            <otherwise>1 = 0</otherwise>
+        </choose>
+    </select>
+
     <select id="fetchByInstanceGuid" resultMap="InstanceExecMap">
         SELECT
             id,

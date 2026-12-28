@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.pinecone.hydra.file.ibatis.transaction.StorageRecoveryMapper">
+
+    <select id="checkReclaims" resultType="java.lang.Integer" useCache="false">
+        SELECT id, file_guid, bucket_guid, reason, status, claim_token, lease_until, next_retry_time,
+        operation_guid, retry_count, last_error
+        FROM hydra_uofs_file_reclaim_intent
+        LIMIT 0
+    </select>
+
+    <select id="checkReservations" resultType="java.lang.Integer" useCache="false">
+        SELECT id, guid, volume_guid, file_guid, chunk_guid, object_key, length_bytes, status, update_time
+        FROM hydra_volume_capacity_reservation
+        LIMIT 0
+    </select>
+
+    <select id="checkSegments" resultType="java.lang.Integer" useCache="false">
+        SELECT guid, composition_guid, bucket_guid, storage_type, file_guid, storage_key, storage_identity,
+        offset_bytes, length_bytes, status, expire_time
+        FROM hydra_uofs_staging_file_segment
+        LIMIT 0
+    </select>
+
+    <select id="highOffset" resultType="java.lang.Long" useCache="false">
+        SELECT COALESCE(MAX(volume_offset+length_bytes),0)
+        FROM hydra_uofs_fat_chunk_location
+        WHERE volume_guid=#{volume}
+    </select>
+
+    <select id="needsRecovery" resultType="java.lang.Boolean" useCache="false">
+        SELECT EXISTS(SELECT 1
+        FROM hydra_uofs_journal
+        WHERE journal_status IN ('PREPARED','WRITING','COMMITTING') AND journal_type&lt;&gt;'COMPOSE') OR
+        EXISTS(SELECT 1
+        FROM hydra_volume_capacity_reservation
+        WHERE status='RESERVED')
+    </select>
+
+    <select id="detachedFiles" resultType="com.pinecone.framework.util.id.GUID" useCache="false">
+        SELECT files.guid
+        FROM hydra_uofs_files files
+        LEFT JOIN hydra_uofs_node_tree edge ON edge.guid=files.guid
+        LEFT JOIN hydra_uofs_staging_file_segment segment ON segment.file_guid=files.guid
+        LEFT JOIN hydra_uofs_file_reclaim_intent intent ON intent.file_guid=files.guid
+        WHERE edge.id IS NULL AND segment.id IS NULL AND intent.id IS NULL
+    </select>
+
+    <select id="orphanIntents" resultType="com.pinecone.framework.util.id.GUID" useCache="false">
+        SELECT intent.file_guid
+        FROM hydra_uofs_file_reclaim_intent intent
+        LEFT JOIN hydra_uofs_files files ON files.guid=intent.file_guid
+        WHERE intent.status='REVIEW' OR intent.next_retry_time&lt;DATE_SUB(NOW(), INTERVAL 10 MINUTE) OR
+        (intent.reason='STAGING' AND files.id IS NULL) OR EXISTS (SELECT 1
+        FROM hydra_uofs_node_tree edge
+        WHERE edge.guid=intent.file_guid)
+    </select>
+
+    <select id="reservations" resultType="com.pinecone.hydra.storage.transaction.projection.ReservationState" useCache="false">
+        SELECT volume_guid, object_key, status, update_time&lt;DATE_SUB(NOW(), INTERVAL 15 MINUTE) AS expired
+        FROM hydra_volume_capacity_reservation
+    </select>
+
+    <select id="overdrawnVolumes" resultType="com.pinecone.framework.util.id.GUID" useCache="false">
+        SELECT volume.guid
+        FROM hydra_volume volume
+        WHERE volume.mapping_mode='VOLUME_DIRECT_OBJECT' AND volume.logical_size&lt;volume.committed_bytes+(SELECT
+        COALESCE(SUM(charge.length_bytes),0)
+        FROM hydra_volume_capacity_reservation charge
+        WHERE charge.volume_guid=volume.guid)
+    </select>
+
+</mapper>

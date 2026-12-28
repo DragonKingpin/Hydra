@@ -90,7 +90,7 @@
     </select>
 
     <sql id="childNameExpression">
-        COALESCE(`fo`.`name`, `fi`.`name`, `sy`.`name`, `t`.`guid`)
+        COALESCE(`fo`.`name`, `fi`.`name`, `sy`.`name`, `t`.`guid`) COLLATE utf8_general_ci
     </sql>
 
     <sql id="childCreateTimeExpression">
@@ -283,7 +283,7 @@
             `linked_type` = 'Hard'
             <if test="keyword != null and keyword != ''">
                 AND (
-                    `tag_name` LIKE CONCAT('%', #{keyword}, '%')
+                    `tag_name` COLLATE utf8_general_ci LIKE CONCAT('%', #{keyword}, '%')
                     OR CAST(`guid` AS CHAR) LIKE CONCAT('%', #{keyword}, '%')
                     OR CAST(`parent_guid` AS CHAR) LIKE CONCAT('%', #{keyword}, '%')
                     OR CAST(`tag_guid` AS CHAR) LIKE CONCAT('%', #{keyword}, '%')

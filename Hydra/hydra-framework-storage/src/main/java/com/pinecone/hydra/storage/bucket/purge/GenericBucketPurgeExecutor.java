@@ -122,19 +122,14 @@ public class GenericBucketPurgeExecutor implements BucketPurgeExecutor {
             @Nullable BucketPurgeProgressListener listener
     ) {
         this.emit( report, listener, BucketPurgePhase.LOCKING_BUCKET, bucketGuid, "Locking bucket for synchronous purge." );
-        this.mFileMasterManipulator.compositionTransaction( tx -> {
-            String status = tx.first( "SELECT bucket_status FROM hydra_uofs_bucket WHERE guid=? FOR UPDATE",
-                    row -> row.getString( 1 ), bucketGuid );
+        this.mFileMasterManipulator.storageTransaction( tx -> {
+            String status = tx.lifecycle().lockStatus( bucketGuid );
             GUID task = listener == null ? null : listener.taskGuid();
             String operation = "BUCKET_" + report.getOperation().name();
             if ( STATUS_DELETING.equals( status ) && task != null ) {
-                String owner = tx.first( "SELECT task_type FROM hydra_storage_lifecycle_task WHERE target_guid=? "
-                        + "AND result_snapshot=? ORDER BY id DESC LIMIT 1 FOR UPDATE",
-                        row -> row.getString( 1 ), bucketGuid, BucketActivity.ADMITTED );
-                if ( !operation.equals( owner ) || tx.update( "UPDATE hydra_storage_lifecycle_task "
-                        + "SET result_snapshot=? WHERE target_guid=? AND task_type=? "
-                        + "AND status='FAILED' AND result_snapshot=?",
-                        BucketActivity.SUPERSEDED, bucketGuid, operation, BucketActivity.ADMITTED ) != 1 ) {
+                String owner = tx.lifecycle().lockTaskOwner( bucketGuid, BucketActivity.ADMITTED );
+                if ( !operation.equals( owner ) || tx.lifecycle().supersedeTask(
+                                BucketActivity.SUPERSEDED, bucketGuid, operation, BucketActivity.ADMITTED ) != 1 ) {
                     throw new IllegalStateException( "Bucket operation is still active or has a different owner." );
                 }
             }
@@ -143,13 +138,10 @@ public class GenericBucketPurgeExecutor implements BucketPurgeExecutor {
             }
             BucketActivity.check( this.mFileSystem, tx, bucketGuid );
             if ( task != null ) {
-                tx.requireOne( "UPDATE hydra_storage_lifecycle_task SET result_snapshot=? "
-                        + "WHERE guid=? AND target_guid=? AND task_type=? AND status='RUNNING'",
-                        BucketActivity.ADMITTED, task, bucketGuid, operation );
+                tx.requireOne( tx.lifecycle().admitTask( BucketActivity.ADMITTED, task, bucketGuid, operation ) );
             }
             if ( STATUS_READY.equals( status ) ) {
-                tx.requireOne( "UPDATE hydra_uofs_bucket SET bucket_status=? WHERE guid=? AND bucket_status=?",
-                        STATUS_DELETING, bucketGuid, STATUS_READY );
+                tx.requireOne( tx.lifecycle().changeStatus( STATUS_DELETING, bucketGuid, STATUS_READY ) );
             }
             return null;
         } );
@@ -321,15 +313,13 @@ public class GenericBucketPurgeExecutor implements BucketPurgeExecutor {
             @Nullable BucketPurgeProgressListener listener
     ) {
         this.emit( report, listener, BucketPurgePhase.FINALIZING, bucketGuid, "Finalizing bucket operation." );
-        this.mFileMasterManipulator.compositionTransaction( tx -> {
+        this.mFileMasterManipulator.storageTransaction( tx -> {
             String status = operation == BucketPurgeOperation.PURGE ? STATUS_DELETED : STATUS_READY;
-            tx.requireOne( "UPDATE hydra_uofs_bucket SET bucket_status=? WHERE guid=? AND bucket_status=?",
-                    status, bucketGuid, STATUS_DELETING );
+            tx.requireOne( tx.lifecycle().changeStatus( status, bucketGuid, STATUS_DELETING ) );
             if ( listener != null && listener.taskGuid() != null ) {
-                tx.requireOne( "UPDATE hydra_storage_lifecycle_task SET status='DONE', phase='DONE', "
-                        + "done_count=?, total_count=?, message='Bucket cleanup completed.', result_snapshot=plan_snapshot "
-                        + "WHERE guid=? AND target_guid=? AND status='RUNNING' AND result_snapshot=?",
-                        report.getDoneCount(), report.getTotalCount(), listener.taskGuid(), bucketGuid, BucketActivity.ADMITTED );
+                tx.requireOne( tx.lifecycle().finishTask(
+                        report.getDoneCount(), report.getTotalCount(), listener.taskGuid(), bucketGuid,
+                        BucketActivity.ADMITTED ) );
             }
             return null;
         } );

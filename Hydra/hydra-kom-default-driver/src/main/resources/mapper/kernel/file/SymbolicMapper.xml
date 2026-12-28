@@ -46,7 +46,7 @@
             `symbolic_type` = 'INTERNAL'
             <if test="keyword != null and keyword != ''">
                 AND (
-                    `name` LIKE CONCAT('%', #{keyword}, '%')
+                    `name` COLLATE utf8_general_ci LIKE CONCAT('%', #{keyword}, '%')
                     OR `reparsed_point` LIKE CONCAT('%', #{keyword}, '%')
                     OR CAST(`guid` AS CHAR) LIKE CONCAT('%', #{keyword}, '%')
                 )

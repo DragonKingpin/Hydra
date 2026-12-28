@@ -7,7 +7,8 @@ import com.pinecone.hydra.storage.file.entity.Folder;
 import com.pinecone.hydra.storage.file.external.ExternalFolder;
 import com.pinecone.hydra.storage.file.external.NativeFileIdentity;
 import com.pinecone.hydra.storage.file.remove.WindowsDirectory.Removal;
-import com.pinecone.hydra.storage.file.source.CompositionScope;
+import com.pinecone.hydra.storage.transaction.StorageTransactionScope;
+import com.pinecone.hydra.storage.transaction.projection.FolderOwner;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -344,7 +345,7 @@ public final class ParentPruning {
     }
 
     private boolean removeFolder( Candidate item ) {
-        boolean removed = this.fs.getFileMasterManipulator().compositionTransaction( tx -> {
+        boolean removed = this.fs.getFileMasterManipulator().storageTransaction( tx -> {
             GUID parent = null;
             if ( item.parent != null ) {
                 parent = item.parent.guid;
@@ -357,39 +358,31 @@ public final class ParentPruning {
         return removed;
     }
 
-    static boolean unlinkEmpty( CompositionScope tx, GUID bucket, GUID folder, GUID parent, String path ) {
-        if ( path.indexOf( '/' ) < 1 || tx.first(
-                "SELECT id FROM hydra_uofs_folders WHERE guid=? AND bucket_guid=? AND BINARY name=? FOR UPDATE",
-                row -> true, folder, bucket, path.substring( path.lastIndexOf( '/' ) + 1 ) ) == null ) {
+    static boolean unlinkEmpty( StorageTransactionScope tx, GUID bucket, GUID folder, GUID parent, String path ) {
+        if ( path.indexOf( '/' ) < 1
+                || tx.namespace().lockFolder( folder, bucket, path.substring( path.lastIndexOf( '/' ) + 1 ) ) == null ) {
             return false;
         }
-        List<String> owners = tx.list( "SELECT parent_guid, linked_type, bucket_guid, tag_name, tag_guid "
-                        + "FROM hydra_uofs_node_tree WHERE guid=? FOR UPDATE",
-                row -> {
-                    if ( "Owned".equals( row.getString( 2 ) ) && bucket.toString().equals( row.getString( 3 ) )
-                            && row.getString( 4 ) == null && row.getString( 5 ) == null ) {
-                        return row.getString( 1 );
-                    }
-                    return null;
-                }, folder );
-        if ( owners.size() != 1 || owners.get( 0 ) == null
-                || parent != null && !owners.get( 0 ).equals( parent.toString() ) ) {
+        List<FolderOwner> owners = tx.namespace().lockOwners( folder );
+        if ( owners.size() != 1 ) {
             return false;
         }
-        if ( tx.first( "SELECT 1 FROM hydra_uofs_node_cache_path WHERE bucket_guid=? AND guid=? AND BINARY path=? FOR UPDATE",
-                row -> true, bucket, folder, path ) == null ) {
+        FolderOwner owner = owners.get( 0 );
+        if ( owner == null || owner.mszParent == null || !"Owned".equals( owner.mszLink )
+                || !bucket.toString().equals( owner.mszBucket ) || owner.mszTag != null || owner.mszTagGuid != null
+                || parent != null && !owner.mszParent.equals( parent.toString() ) ) {
             return false;
         }
-        if ( tx.first( "SELECT 1 FROM hydra_uofs_node_tree WHERE parent_guid=? LIMIT 1 FOR UPDATE",
-                row -> true, folder ) != null ) {
+        if ( tx.namespace().lockPath( bucket, folder, path ) == null ) {
             return false;
         }
-        tx.requireOne( "DELETE FROM hydra_uofs_node_tree WHERE guid=? AND parent_guid=? AND linked_type='Owned'",
-                folder, owners.get( 0 ) );
-        tx.requireOne( "DELETE FROM hydra_uofs_folders WHERE guid=? AND bucket_guid=?", folder, bucket );
-        tx.requireOne( "DELETE FROM hydra_uofs_nodes WHERE guid=? AND bucket_guid=? "
-                + "AND base_data_guid IS NULL AND node_meta_guid IS NULL", folder, bucket );
-        tx.update( "DELETE FROM hydra_uofs_node_cache_path WHERE guid=? AND bucket_guid=?", folder, bucket );
+        if ( tx.namespace().lockChild( folder ) != null ) {
+            return false;
+        }
+        tx.requireOne( tx.namespace().unlink( folder, owner.mszParent ) );
+        tx.requireOne( tx.namespace().deleteFolder( folder, bucket ) );
+        tx.requireOne( tx.namespace().deleteNode( folder, bucket ) );
+        tx.namespace().invalidatePaths( folder, bucket );
         return true;
     }
 }

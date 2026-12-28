@@ -1,7 +1,5 @@
 package com.pinecone.hydra.storage.file;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.hydra.storage.file.entity.ElementNode;
 import com.pinecone.hydra.storage.file.entity.FileTreeNode;
@@ -10,6 +8,7 @@ import com.pinecone.hydra.storage.file.entity.GenericFolder;
 import com.pinecone.hydra.storage.file.external.ExternalFolder;
 import com.pinecone.hydra.storage.file.external.GenericNativeExternalFile;
 import com.pinecone.hydra.storage.file.external.GenericNativeExternalFolder;
+import com.pinecone.hydra.storage.transaction.projection.FolderEntry;
 import com.pinecone.ulf.util.guid.GUIDs;
 
 import java.io.IOException;
@@ -24,6 +23,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Stream;
 
 /** UOFS enumeration. Database row ids are scan positions, never logical name order. */
@@ -35,7 +35,7 @@ public final class FolderScan {
     }
 
     public static Stream<FileTreeNode> nativeChildren( ExternalFolder folder ) {
-        return nativeNames( folder ).map( FolderScan::entry ).filter( java.util.Objects::nonNull );
+        return nativeNames( folder ).map( FolderScan::entry ).filter( Objects::nonNull );
     }
 
     private static boolean ordinaryDirectory( Path path ) throws IOException {
@@ -79,24 +79,24 @@ public final class FolderScan {
         }
     }
 
-    private static ElementNode project( ResultSet row, GUID bucket ) throws SQLException {
+    private static ElementNode project( FolderEntry row, GUID bucket ) {
         ElementNode entry;
-        if ( row.getString( 4 ) != null ) {
+        if ( row.mszFolder != null ) {
             entry = new GenericFolder();
-            entry.setName( row.getString( 4 ) );
+            entry.setName( row.mszFolder );
         }
         else {
             GenericFileNode file = new GenericFileNode();
-            file.setDefinitionSize( row.getLong( 6 ) );
-            file.setName( row.getString( 5 ) );
-            Timestamp modified = row.getTimestamp( 8 );
+            file.setDefinitionSize( Objects.requireNonNullElse( row.mnSize, 0L ) );
+            file.setName( row.mszFile );
+            Timestamp modified = row.mModified;
             if ( modified != null ) {
                 file.setUpdateTime( modified.toLocalDateTime() );
             }
             entry = file;
         }
         entry.setBucketGuid( bucket );
-        entry.setGuid( GUIDs.GUID128( row.getString( 2 ) ) );
+        entry.setGuid( GUIDs.GUID128( row.mszGuid ) );
         return entry;
     }
 
@@ -112,32 +112,34 @@ public final class FolderScan {
         if ( after < 0 || size < 1 || size > MAX_ROWS ) {
             throw new IllegalArgumentException( "Invalid UOFS scan window." );
         }
-        String sql = "SELECT t.parent_guid,t.guid,t.linked_type,d.name,f.name,f.definition_size,t.bucket_guid,"
-                + "COALESCE(f.update_time,f.create_time),t.id FROM hydra_uofs_node_tree t "
-                + "JOIN hydra_uofs_nodes n ON n.guid=t.guid LEFT JOIN hydra_uofs_folders d ON d.guid=t.guid "
-                + "LEFT JOIN hydra_uofs_files f ON f.guid=t.guid WHERE t.parent_guid=? AND t.id>? ORDER BY t.id LIMIT ?";
         Page page = new Page();
-        List<GUID> special = fs.getFileMasterManipulator().compositionTransaction( tx -> tx.list( sql, row -> {
-            page.mnLastId = row.getLong( 9 );
+        List<GUID> special = new ArrayList<>();
+        List<FolderEntry> rows = fs.getFileMasterManipulator().storageTransaction(
+                tx -> tx.namespace().page( parent, after, size ) );
+        for ( FolderEntry row : rows ) {
+            page.mnLastId = row.mnId;
             page.mnRows++;
-            if ( "Owned".equals( row.getString( 3 ) ) && bucket.toString().equals( row.getString( 7 ) )
-                    && ( row.getString( 4 ) == null ) != ( row.getString( 5 ) == null ) ) {
+            if ( owned( row, bucket ) ) {
                 page.mNodes.add( project( row, bucket ) );
-                return null;
             }
-            return GUIDs.GUID128( row.getString( 2 ) );
-        }, parent, after, size ) );
-        for ( GUID id : special ) {
-            if ( id != null ) {
-                page.mnHydrated++;
-                FileTreeNode node = fs.get( id );
-                if ( node == null ) {
-                    throw new IllegalStateException( "Unresolved UOFS edge." );
-                }
-                page.mNodes.add( node );
+            else {
+                special.add( GUIDs.GUID128( row.mszGuid ) );
             }
         }
+        for ( GUID id : special ) {
+            page.mnHydrated++;
+            FileTreeNode node = fs.get( id );
+            if ( node == null ) {
+                throw new IllegalStateException( "Unresolved UOFS edge." );
+            }
+            page.mNodes.add( node );
+        }
         return page;
+    }
+
+    private static boolean owned( FolderEntry row, GUID bucket ) {
+        return "Owned".equals( row.mszLink ) && bucket.toString().equals( row.mszBucket )
+                && ( row.mszFolder == null ) != ( row.mszFile == null );
     }
 
     /** The result contains raw owned entries, including hidden directory markers. */
@@ -145,31 +147,24 @@ public final class FolderScan {
         if ( parents.isEmpty() || parents.size() > MAX_PARENTS ) {
             throw new IllegalArgumentException( "Invalid parent batch size." );
         }
-        String sql = "SELECT t.parent_guid,t.guid,t.linked_type,d.name,f.name,f.definition_size,t.bucket_guid, "
-                + "COALESCE(f.update_time,f.create_time) "
-                + "FROM hydra_uofs_node_tree t LEFT JOIN hydra_uofs_folders d ON d.guid=t.guid "
-                + "LEFT JOIN hydra_uofs_files f ON f.guid=t.guid WHERE t.parent_guid IN ("
-                + String.join( ",", Collections.nCopies( parents.size(), "?" ) ) + ") LIMIT " + ( MAX_ROWS + 1 );
         Map<GUID, List<FileTreeNode>> result = new HashMap<>();
         for ( GUID id : parents ) {
             result.put( id, new ArrayList<>() );
         }
-        int rows = fs.getFileMasterManipulator().compositionTransaction( tx -> tx.list( sql, row -> {
-            GUID parent = GUIDs.GUID128( row.getString( 1 ) );
-            List<FileTreeNode> entries = result.get( parent );
-            if ( entries == null ) {
-                return false;
-            }
-            if ( !"Owned".equals( row.getString( 3 ) ) || !bucket.toString().equals( row.getString( 7 ) )
-                    || ( row.getString( 4 ) == null ) == ( row.getString( 5 ) == null ) ) {
-                result.remove( parent );
-                return false;
-            }
-            entries.add( project( row, bucket ) );
-            return true;
-        }, parents.toArray() ).size() );
-        if ( rows > MAX_ROWS ) {
+        List<FolderEntry> rows = fs.getFileMasterManipulator().storageTransaction(
+                tx -> tx.namespace().children( parents, MAX_ROWS + 1 ) );
+        if ( rows.size() > MAX_ROWS ) {
             return Collections.emptyMap();
+        }
+        for ( FolderEntry row : rows ) {
+            GUID parent = GUIDs.GUID128( row.mszParent );
+            List<FileTreeNode> entries = result.get( parent );
+            if ( entries != null && owned( row, bucket ) ) {
+                entries.add( project( row, bucket ) );
+            }
+            else {
+                result.remove( parent );
+            }
         }
         return result;
     }

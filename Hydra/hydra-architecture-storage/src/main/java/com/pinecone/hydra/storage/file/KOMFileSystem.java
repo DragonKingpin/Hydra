@@ -28,11 +28,14 @@ import com.pinecone.hydra.unit.imperium.entity.ReparseLinkNode;
 import com.pinecone.hydra.unit.imperium.entity.TreeNode;
 
 import com.pinecone.hydra.storage.file.mutation.FileMutationObserver;
+import com.pinecone.hydra.storage.file.mutation.FileNamespaceInstrument;
 import java.io.IOException;
 import java.util.List;
 import java.util.function.BiConsumer;
 
 public interface KOMFileSystem extends ReparseKOMTree {
+    FileNamespaceInstrument namespaceInstrument();
+
     default FileMutationObserver mutations() {
         return FileMutationObserver.DISABLED;
     }

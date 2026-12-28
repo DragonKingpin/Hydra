@@ -1,7 +1,5 @@
 package com.pinecone.hydra.file.ibatis.hydranium;
 
-import org.apache.ibatis.session.SqlSession;
-import com.pinecone.hydra.storage.file.source.CompositionScope;
 import com.pinecone.framework.system.construction.Structure;
 import com.pinecone.hydra.file.ibatis.BucketMapper;
 import com.pinecone.hydra.file.ibatis.ExternalSymbolicMapper;
@@ -12,26 +10,31 @@ import com.pinecone.hydra.file.ibatis.fat.FileChunkLocationMapper;
 import com.pinecone.hydra.file.ibatis.fat.FileChunkMapper;
 import com.pinecone.hydra.file.ibatis.journal.JournalItemMapper;
 import com.pinecone.hydra.file.ibatis.journal.JournalMapper;
-
+import com.pinecone.hydra.file.ibatis.transaction.IbatisStorageExtension;
+import com.pinecone.hydra.file.ibatis.transaction.IbatisStorageScope;
 import com.pinecone.hydra.storage.bucket.source.BucketManipulator;
-import com.pinecone.hydra.storage.file.source.ExternalSymbolicManipulator;
-import com.pinecone.hydra.storage.file.source.FileChildManipulator;
 import com.pinecone.hydra.storage.file.fat.source.FileChunkLocationManipulator;
 import com.pinecone.hydra.storage.file.fat.source.FileChunkManipulator;
 import com.pinecone.hydra.storage.file.journal.source.JournalItemManipulator;
 import com.pinecone.hydra.storage.file.journal.source.JournalManipulator;
+import com.pinecone.hydra.storage.file.source.ExternalSymbolicManipulator;
+import com.pinecone.hydra.storage.file.source.FileChildManipulator;
 import com.pinecone.hydra.storage.file.source.FileManipulator;
 import com.pinecone.hydra.storage.file.source.FileMasterManipulator;
 import com.pinecone.hydra.storage.file.source.FolderManipulator;
 import com.pinecone.hydra.storage.file.source.SymbolicManipulator;
+import com.pinecone.hydra.storage.transaction.StorageExtension;
+import com.pinecone.hydra.storage.transaction.StorageTransaction;
 import com.pinecone.hydra.system.ko.driver.KOIMappingDriver;
 import com.pinecone.hydra.system.ko.driver.KOISkeletonMasterManipulator;
+import com.pinecone.slime.jelly.source.ibatis.IbatisClient;
+
+import org.apache.ibatis.session.SqlSession;
 import org.springframework.stereotype.Component;
 
-import javax.annotation.Resource;
 import java.util.Map;
 import java.util.function.Function;
-import com.pinecone.slime.jelly.source.ibatis.IbatisClient;
+import javax.annotation.Resource;
 
 @Component
 public class FileMasterManipulatorImpl implements FileMasterManipulator {
@@ -95,13 +98,16 @@ public class FileMasterManipulatorImpl implements FileMasterManipulator {
     }
 
     @Override
-    public <T> T compositionTransaction(
-            java.util.function.Function<CompositionScope, T> action ) {
+    public void registerStorageExtension( StorageExtension<?> extension ) {
+        IbatisStorageExtension.require( extension ).register( this.publicationClient );
+    }
+
+    @Override
+    public <T> T storageTransaction( StorageTransaction<T> action ) {
+        // Publication checkpoints must survive a failure in a later IO phase.
         try ( SqlSession session = this.publicationClient.openSession( false ) ) {
             try {
-                T result = action.apply( new CompositionScope(
-                        session.getConnection(), session.getMapper( FileMapper.class ) ) );
-                // The session cannot infer dirtiness from statements on its JDBC connection.
+                T result = action.execute( new IbatisStorageScope( session ) );
                 session.commit( true );
                 return result;
             }

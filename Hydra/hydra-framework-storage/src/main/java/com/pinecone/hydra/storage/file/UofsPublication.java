@@ -243,13 +243,12 @@ public final class UofsPublication implements AutoCloseable {
         node.setName( PREFIX + node.getGuid() );
         node.setBucketGuid( this.bucket.getGuid() );
         node.setUpdateTime( LocalDateTime.now() );
-        this.fs.getFileMasterManipulator().compositionTransaction( tx -> {
-            String state = tx.first( "SELECT bucket_status FROM hydra_uofs_bucket WHERE guid=? AND volume_guid=? FOR UPDATE",
-                    row -> row.getString( 1 ), this.bucket.getGuid(), this.bucket.getVolumeGuid() );
+        this.fs.getFileMasterManipulator().storageTransaction( tx -> {
+            String state = tx.lifecycle().lockVolumeStatus( this.bucket.getGuid(), this.bucket.getVolumeGuid() );
             if ( !"READY".equals( state ) ) {
                 throw new IllegalStateException( "Publication bucket changed." );
             }
-            FileManipulator mapper = tx.files;
+            FileManipulator mapper = tx.files();
             mapper.insertDetachedNode( node.getGuid(), this.bucket.getGuid(),
                     UOIUtils.createLocalJavaClass( GenericFileNode.class.getName() ).toString() );
             mapper.insert( node );
@@ -328,8 +327,8 @@ public final class UofsPublication implements AutoCloseable {
         }
         int count;
         if ( previous == null ) {
-            count = this.fs.getFileMasterManipulator().compositionTransaction( tx -> {
-                FileManipulator mapper = tx.files;
+            count = this.fs.getFileMasterManipulator().storageTransaction( tx -> {
+                FileManipulator mapper = tx.files();
                 if ( mapper.lockParent( parent.getGuid() ) == null ) {
                     return 0;
                 }
@@ -343,7 +342,7 @@ public final class UofsPublication implements AutoCloseable {
         }
         else if ( old != null ) {
             this.fs.invalidateFilePath( treePath, old.getGuid() );
-            count = this.fs.getFileMasterManipulator().compositionTransaction( tx -> {
+            count = this.fs.getFileMasterManipulator().storageTransaction( tx -> {
                 int replaced = FileReclaimer.replaceAndRetire( tx, id, parent.getGuid(), this.bucket.getGuid(),
                         name, old, id, "REPLACED" );
                 if ( replaced > 0 ) {

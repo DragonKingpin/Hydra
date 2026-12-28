@@ -12,7 +12,6 @@ import com.pinecone.hydra.storage.file.journal.source.JournalManipulator;
 import com.pinecone.hydra.storage.file.source.FileManipulator;
 import com.pinecone.hydra.storage.file.source.FileMasterManipulator;
 import com.pinecone.hydra.storage.volume.VolumeManager;
-import com.pinecone.ulf.util.guid.GUIDs;
 
 import java.io.IOException;
 import java.util.logging.Logger;
@@ -50,15 +49,11 @@ public class TitanJournalRecoveryInstrument implements JournalRecoveryInstrument
             }
             return;
         }
-        long last = this.mStore.compositionTransaction( tx -> tx.first(
-                "SELECT COALESCE(MAX(id),0) FROM hydra_uofs_journal", r -> r.getLong( 1 ) ) );
+        long last = this.mStore.storageTransaction( tx -> tx.replay().highWater() );
         long cursor = 0;
         while ( cursor < last ) {
             long after = cursor;
-            var ids = this.mStore.compositionTransaction( tx -> tx.list(
-                    "SELECT guid FROM hydra_uofs_journal WHERE journal_status IN ('PREPARED','WRITING','COMMITTING') "
-                    + "AND id>? AND id<=? AND journal_type<>'COMPOSE' ORDER BY id LIMIT 64",
-                    r -> GUIDs.GUID128( r.getString( 1 ) ), after, last ) );
+            var ids = this.mStore.storageTransaction( tx -> tx.replay().pending( after, last ) );
             if ( ids.isEmpty() ) {
                 return;
             }
@@ -72,7 +67,7 @@ public class TitanJournalRecoveryInstrument implements JournalRecoveryInstrument
 
     private void recover( Journal journal ) {
         try {
-            Owner owner = this.mStore.compositionTransaction( tx -> {
+            Owner owner = this.mStore.storageTransaction( tx -> {
                 Owner current = JournalHandoff.owner( tx, journal );
                 JournalHandoff.requireSettled( tx, journal.getFileGuid() );
                 if ( journal.getJournalStatus() != JournalStatus.COMMITTING
@@ -96,10 +91,9 @@ public class TitanJournalRecoveryInstrument implements JournalRecoveryInstrument
         }
         catch ( RuntimeException | IOException failure ) {
             // Keep the phase actionable on restart. Never turn a failed attempt into a terminal receipt.
-            this.mStore.compositionTransaction( tx -> tx.update(
-                    "UPDATE hydra_uofs_journal SET error_message=? WHERE guid=? AND journal_status=?",
-                    "Storage recovery blocked: " + failure.getClass().getSimpleName(),
-                    journal.getGuid(), journal.getJournalStatus().name() ) );
+            this.mStore.storageTransaction( tx -> tx.replay().markBlocked(
+                            "Storage recovery blocked: " + failure.getClass().getSimpleName(),
+                            journal.getGuid(), journal.getJournalStatus().name() ) );
             throw new IllegalStateException( "Unresolved storage journal: " + journal.getGuid(), failure );
         }
     }

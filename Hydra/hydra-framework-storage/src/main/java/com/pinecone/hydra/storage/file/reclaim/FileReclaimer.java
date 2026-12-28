@@ -1,21 +1,19 @@
 package com.pinecone.hydra.storage.file.reclaim;
 
-import com.pinecone.hydra.storage.volume.medium.MediumUnavailableException;
-import java.util.List;
-
-import com.pinecone.hydra.storage.file.ReclaimPolicy;
-
 import com.pinecone.framework.util.id.GUID;
-import com.pinecone.hydra.storage.file.journal.recovery.JournalHandoff;
 import com.pinecone.hydra.storage.file.KOMFileSystem;
+import com.pinecone.hydra.storage.file.ReclaimPolicy;
 import com.pinecone.hydra.storage.file.UofsPublication;
 import com.pinecone.hydra.storage.file.entity.FileNode;
-import com.pinecone.hydra.storage.file.source.CompositionScope;
+import com.pinecone.hydra.storage.file.journal.recovery.JournalHandoff;
 import com.pinecone.hydra.storage.file.source.FileMasterManipulator;
+import com.pinecone.hydra.storage.transaction.StorageTransactionScope;
+import com.pinecone.hydra.storage.transaction.projection.ReclaimCandidate;
 import com.pinecone.hydra.storage.volume.VolumeManager;
-import com.pinecone.ulf.util.guid.GUIDs;
+import com.pinecone.hydra.storage.volume.medium.MediumUnavailableException;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.logging.Level;
@@ -24,9 +22,6 @@ import java.util.logging.Logger;
 /** The namespace switch and its detached file owner must commit together. */
 public final class FileReclaimer {
     private static final Logger LOG = Logger.getLogger( FileReclaimer.class.getName() );
-    private static final String TABLE = "hydra_uofs_file_reclaim_intent";
-    private static final String DUE = "((status='PENDING' AND next_retry_time<=NOW()) "
-            + "OR (status='RECLAIMING' AND lease_until<=NOW()))";
     private static final Map<GUID, Integer> PINS = new HashMap<>();
     private final KOMFileSystem mFs;
     private final VolumeManager mVolumes;
@@ -64,66 +59,48 @@ public final class FileReclaimer {
         return PINS.putIfAbsent( id, -1 ) == null;
     }
 
-    public static void stage( CompositionScope tx, GUID id, GUID bucket, ReclaimPolicy policy ) {
-        tx.requireOne( "INSERT INTO " + TABLE + " (guid,bucket_guid,file_guid,operation_guid,reason,next_retry_time) "
-                + "VALUES (?,?,?,?,'STAGING',DATE_ADD(NOW(),INTERVAL ? HOUR))", UUID.randomUUID().toString(), bucket, id, id, policy.mnStagingHours );
+    public static void stage( StorageTransactionScope tx, GUID id, GUID bucket, ReclaimPolicy policy ) {
+        tx.requireOne( tx.reclaim().stage( UUID.randomUUID().toString(), bucket, id, policy.mnStagingHours ) );
     }
 
-    public static void publishStage( CompositionScope tx, GUID id, GUID bucket ) {
-        tx.requireOne( "DELETE FROM " + TABLE + " WHERE file_guid=? AND bucket_guid=? AND reason='STAGING' "
-                + "AND status='PENDING'", id, bucket );
+    public static void publishStage( StorageTransactionScope tx, GUID id, GUID bucket ) {
+        tx.requireOne( tx.reclaim().publishStage( id, bucket ) );
     }
 
-    public static int replaceAndRetire( CompositionScope tx, GUID id, GUID parent, GUID bucket, String name,
+    public static int replaceAndRetire( StorageTransactionScope tx, GUID id, GUID parent, GUID bucket, String name,
                                         FileNode old, GUID operation, String reason ) {
-        int count = tx.files.replaceFile( id, parent, bucket, name, old.getGuid(),
+        int count = tx.files().replaceFile( id, parent, bucket, name, old.getGuid(),
                 old.getDefinitionSize(), old.getChecksum(), old.getCrc32Xor() );
         // A multi-table UPDATE affects the edge, the previous file and the candidate.
         if ( count > 0 ) {
-            if ( !tx.files.isDetached( old.getGuid(), bucket ) ) {
+            if ( !tx.files().isDetached( old.getGuid(), bucket ) ) {
                 throw new IllegalStateException( "Replacement retained an owner." );
             }
-            tx.requireOne( "INSERT INTO " + TABLE + " (guid,bucket_guid,file_guid,operation_guid,reason) "
-                    + "VALUES (?,?,?,?,?)", UUID.randomUUID().toString(), bucket, old.getGuid(), operation, reason );
+            tx.requireOne(
+                    tx.reclaim().retire( UUID.randomUUID().toString(), bucket, old.getGuid(), operation, reason ) );
         }
         return count;
     }
 
     /** Exclusive start only: no uploader in this process can own a prior staging intent. */
     public void resumeOnStartup() {
-        this.mStore.compositionTransaction( tx -> tx.update( "UPDATE " + TABLE
-                + " SET lease_until=NOW() WHERE status='RECLAIMING' AND lease_until>NOW()" ) );
-        this.mStore.compositionTransaction( tx -> tx.update( "UPDATE " + TABLE
-                + " SET next_retry_time=NOW() WHERE status='PENDING' AND reason='STAGING' AND retry_count=0"
-                + " AND next_retry_time>NOW()" ) );
+        this.mStore.storageTransaction( tx -> tx.reclaim().expireLeases() );
+        this.mStore.storageTransaction( tx -> tx.reclaim().resumeStaging() );
     }
 
     public void sweep() {
         // Bound each pass by a high-water mark. Busy rows are revisited on the next pass.
         if ( this.mnAfter == 0 ) {
-            this.mnThrough = this.mStore.compositionTransaction( tx -> tx.first( "SELECT COALESCE(MAX(id),0) FROM " + TABLE,
-                    row -> row.getLong( 1 ) ) );
+            this.mnThrough = this.mStore.storageTransaction( tx -> tx.reclaim().highWater() );
         }
-        List<Pending> page = this.mStore.compositionTransaction( tx -> tx.list(
-                "SELECT id,file_guid FROM " + TABLE + " WHERE " + DUE + " AND id>? AND id<=? ORDER BY id LIMIT ?",
-                row -> new Pending( row.getLong( 1 ), GUIDs.GUID128( row.getString( 2 ) ) ),
-                this.mnAfter, this.mnThrough, this.mPolicy.mnBatchSize ) );
-        for ( Pending item : page ) {
+        List<ReclaimCandidate> page = this.mStore.storageTransaction(
+                tx -> tx.reclaim().due( this.mnAfter, this.mnThrough, this.mPolicy.mnBatchSize ) );
+        for ( ReclaimCandidate item : page ) {
             this.mnAfter = item.mnId;
             this.reclaim( item.mFile, false );
         }
         if ( page.size() < this.mPolicy.mnBatchSize || this.mnAfter >= this.mnThrough ) {
             this.mnAfter = 0;
-        }
-    }
-
-    private static final class Pending {
-        final long mnId;
-        final GUID mFile;
-
-        Pending( long id, GUID file ) {
-            this.mnId = id;
-            this.mFile = file;
         }
     }
 
@@ -139,21 +116,11 @@ public final class FileReclaimer {
         }
         String token = UUID.randomUUID().toString();
         try {
-            GUID bucket = this.mStore.compositionTransaction( tx -> {
-                String condition;
-                if ( abandonedStage ) {
-                    condition = "(reason='STAGING' AND status='PENDING')";
-                }
-                else {
-                    condition = DUE;
-                }
-                if ( tx.update( "UPDATE " + TABLE + " SET status='RECLAIMING',claim_token=?,"
-                        + "lease_until=DATE_ADD(NOW(),INTERVAL ? SECOND) WHERE file_guid=? AND " + condition,
-                        token, this.mPolicy.mnLeaseSeconds, id ) != 1 ) {
+            GUID bucket = this.mStore.storageTransaction( tx -> {
+                if ( tx.reclaim().claim( token, this.mPolicy.mnLeaseSeconds, id, abandonedStage ) != 1 ) {
                     return null;
                 }
-                return tx.first( "SELECT bucket_guid FROM " + TABLE + " WHERE file_guid=? AND claim_token=?",
-                        row -> GUIDs.GUID128( row.getString( 1 ) ), id, token );
+                return tx.reclaim().owner( id, token );
             } );
             if ( bucket != null ) {
                 this.destroy( id, bucket, token );
@@ -164,17 +131,13 @@ public final class FileReclaimer {
             try {
                 if ( MediumUnavailableException.causedByMedium( failure ) ) {
                     // Waiting for a mount must not exhaust the retry allowance for actual deletion errors.
-                    this.mStore.compositionTransaction( tx -> tx.update( "UPDATE " + TABLE
-                            + " SET status='PENDING',claim_token=NULL,lease_until=NULL,last_error='MEDIUM_UNAVAILABLE',"
-                            + "next_retry_time=DATE_ADD(NOW(),INTERVAL ? SECOND) WHERE file_guid=? AND claim_token=?",
-                            this.mPolicy.mnRetrySeconds, id, token ) );
+                    this.mStore.storageTransaction(
+                            tx -> tx.reclaim().defer( this.mPolicy.mnRetrySeconds, id, token ) );
                     return;
                 }
-                this.mStore.compositionTransaction( tx -> tx.update( "UPDATE " + TABLE
-                        + " SET status=IF(retry_count>=?,'REVIEW','PENDING'),claim_token=NULL,lease_until=NULL,"
-                        + "next_retry_time=DATE_ADD(NOW(),INTERVAL ? SECOND),retry_count=retry_count+1,last_error=? "
-                        + "WHERE file_guid=? AND claim_token=?", this.mPolicy.mnMaxAttempts - 1,
-                        this.mPolicy.mnRetrySeconds, failure.getClass().getSimpleName(), id, token ) );
+                this.mStore.storageTransaction( tx -> tx.reclaim().retry(
+                                this.mPolicy.mnMaxAttempts - 1, this.mPolicy.mnRetrySeconds,
+                                failure.getClass().getSimpleName(), id, token ) );
             }
             catch ( RuntimeException unavailable ) {
                 LOG.log( Level.WARNING, "UOFS reclaim lease will expire: " + id, unavailable );
@@ -189,20 +152,13 @@ public final class FileReclaimer {
         var lock = UofsPublication.namespace().writeLock();
         lock.lock();
         try {
-            Boolean exists = this.mStore.compositionTransaction( tx -> {
-                if ( tx.first( "SELECT id FROM " + TABLE + " WHERE file_guid=? AND claim_token=? "
-                        + "AND lease_until>NOW() FOR UPDATE", row -> row.getLong( 1 ), id, token ) == null ) {
+            Boolean exists = this.mStore.storageTransaction( tx -> {
+                if ( tx.reclaim().lockClaim( id, token ) == null ) {
                     return null;
                 }
-                Integer owned = tx.first( "SELECT IF(bucket_guid=? AND BINARY name=CONCAT('.uofs-stage-',guid),1,0) "
-                        + "FROM hydra_uofs_files WHERE guid=? FOR UPDATE", row -> row.getInt( 1 ), bucket, id );
-                if ( Integer.valueOf( 0 ).equals( owned ) || tx.first(
-                        "SELECT 1 FROM hydra_uofs_node_tree WHERE guid=? UNION ALL "
-                        + "SELECT 1 FROM hydra_uofs_staging_file_segment WHERE file_guid=? UNION ALL "
-                        + "SELECT 1 FROM hydra_uofs_fat_chunk WHERE file_guid=? AND NOT (bucket_guid<=>?) LIMIT 1",
-                        row -> 1, id, id, id, bucket ) != null ) {
-                    tx.requireOne( "UPDATE " + TABLE + " SET status='REVIEW',claim_token=NULL,lease_until=NULL,"
-                            + "last_error='Ownership conflict' WHERE file_guid=? AND claim_token=?", id, token );
+                Integer owned = tx.reclaim().lockStaged( bucket, id );
+                if ( Integer.valueOf( 0 ).equals( owned ) || tx.reclaim().conflictingOwner( id, bucket ) != null ) {
+                    tx.requireOne( tx.reclaim().review( id, token ) );
                     return null;
                 }
                 JournalHandoff.requireSettled( tx, id );
@@ -214,10 +170,9 @@ public final class FileReclaimer {
             if ( exists ) {
                 this.mFs.remove( id, this.mVolumes );
             }
-            this.mStore.compositionTransaction( tx -> {
+            this.mStore.storageTransaction( tx -> {
                 JournalHandoff.finish( tx, id, bucket, JournalHandoff.Owner.RECLAIM );
-                tx.requireOne( "DELETE FROM " + TABLE + " WHERE file_guid=? AND claim_token=? AND status='RECLAIMING'",
-                        id, token );
+                tx.requireOne( tx.reclaim().finish( id, token ) );
                 return null;
             } );
         }

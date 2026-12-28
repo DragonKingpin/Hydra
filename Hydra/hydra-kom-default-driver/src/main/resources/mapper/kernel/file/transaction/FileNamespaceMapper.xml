@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.pinecone.hydra.file.ibatis.transaction.FileNamespaceMapper">
+
+    <select id="page" resultType="com.pinecone.hydra.storage.transaction.projection.FolderEntry" useCache="false">
+        SELECT t.parent_guid, t.guid, t.linked_type, d.name AS folder_name, f.name AS file_name,
+        f.definition_size, t.bucket_guid, COALESCE(f.update_time, f.create_time) AS modified, t.id
+        FROM hydra_uofs_node_tree t
+        JOIN hydra_uofs_nodes n ON n.guid=t.guid
+        LEFT JOIN hydra_uofs_folders d ON d.guid=t.guid
+        LEFT JOIN hydra_uofs_files f ON f.guid=t.guid
+        WHERE t.parent_guid=#{parent} AND t.id&gt;#{after}
+        ORDER BY t.id
+        LIMIT #{limit}
+    </select>
+
+    <select id="children" resultType="com.pinecone.hydra.storage.transaction.projection.FolderEntry" useCache="false">
+        SELECT t.parent_guid, t.guid, t.linked_type, d.name AS folder_name, f.name AS file_name,
+        f.definition_size, t.bucket_guid, COALESCE(f.update_time, f.create_time) AS modified, t.id
+        FROM hydra_uofs_node_tree t
+        LEFT JOIN hydra_uofs_folders d ON d.guid=t.guid
+        LEFT JOIN hydra_uofs_files f ON f.guid=t.guid
+        WHERE t.parent_guid IN
+        <foreach collection="parents" item="parent" open="(" separator="," close=")">
+            #{parent}
+        </foreach>
+        LIMIT #{limit}
+    </select>
+
+    <select id="lockFolder"
+            resultType="java.lang.Long" useCache="false" flushCache="true">
+        SELECT id
+        FROM hydra_uofs_folders
+        WHERE guid=#{folder} AND bucket_guid=#{bucket} AND BINARY name=#{name}
+        FOR UPDATE
+    </select>
+
+    <select id="lockOwners"
+            resultType="com.pinecone.hydra.storage.transaction.projection.FolderOwner" useCache="false" flushCache="true">
+        SELECT parent_guid, linked_type, bucket_guid, tag_name, tag_guid
+        FROM hydra_uofs_node_tree
+        WHERE guid=#{folder}
+        FOR UPDATE
+    </select>
+
+    <select id="lockPath"
+            resultType="java.lang.Integer" useCache="false" flushCache="true">
+        SELECT 1
+        FROM hydra_uofs_node_cache_path
+        WHERE bucket_guid=#{bucket} AND guid=#{folder} AND BINARY path=#{path}
+        FOR UPDATE
+    </select>
+
+    <select id="lockChild"
+            resultType="java.lang.Integer" useCache="false" flushCache="true">
+        SELECT 1
+        FROM hydra_uofs_node_tree
+        WHERE parent_guid=#{folder}
+        LIMIT 1
+        FOR UPDATE
+    </select>
+
+    <delete id="unlink">
+        DELETE FROM hydra_uofs_node_tree
+        WHERE guid=#{folder} AND parent_guid=#{parent} AND linked_type='Owned'
+    </delete>
+
+    <delete id="deleteFolder">
+        DELETE FROM hydra_uofs_folders
+        WHERE guid=#{folder} AND bucket_guid=#{bucket}
+    </delete>
+
+    <delete id="deleteNode">
+        DELETE FROM hydra_uofs_nodes
+        WHERE guid=#{folder} AND bucket_guid=#{bucket} AND base_data_guid IS NULL AND node_meta_guid IS NULL
+    </delete>
+
+    <delete id="invalidatePaths">
+        DELETE FROM hydra_uofs_node_cache_path
+        WHERE guid=#{folder} AND bucket_guid=#{bucket}
+    </delete>
+
+    <select id="lockReadyMount"
+            resultType="java.lang.Integer" useCache="false" flushCache="true">
+        SELECT 1
+        FROM hydra_uofs_symbolic n
+        JOIN hydra_uofs_bucket b ON b.guid=n.bucket_guid
+        WHERE n.guid=#{mount} AND b.bucket_status='READY' LOCK IN SHARE MODE
+    </select>
+
+    <select id="lockReadyFile"
+            resultType="java.lang.Integer" useCache="false" flushCache="true">
+        SELECT 1
+        FROM hydra_uofs_files n
+        JOIN hydra_uofs_bucket b ON b.guid=n.bucket_guid
+        WHERE n.guid=#{file} AND b.bucket_status='READY' LOCK IN SHARE MODE
+    </select>
+
+    <update id="updateMount">
+        UPDATE hydra_uofs_symbolic
+        SET ext_config=#{config}, update_time=NOW()
+        WHERE guid=#{mount} AND symbolic_type='EXTERNAL' AND target_scheme='FILE' AND BINARY ext_config &lt;=&gt;
+        BINARY #{expected}
+    </update>
+
+</mapper>

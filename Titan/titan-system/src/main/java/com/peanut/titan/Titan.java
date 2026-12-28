@@ -1,5 +1,6 @@
 package com.peanut.titan;
 
+import com.pinecone.hydra.storage.file.reclaim.StorageRecoveryDaemon;
 import com.peanut.titan.storage.TitanStorageRegiment;
 import com.peanut.titan.storage.conduct.TitanCollectiveStorageRegiment;
 import com.peanut.titan.system.TitanSubsystem;
@@ -38,6 +39,7 @@ public class Titan extends ArchModularizedSubsystem implements TitanSubsystem {
 
     protected TitanStorageRegiment          mStorageRegiment;
 
+    private StorageRecoveryDaemon recoveryDaemon;
     protected VolumeManager                 mVolumeManager;
 
     protected KOMFileSystem                 mFileSystem;
@@ -97,6 +99,12 @@ public class Titan extends ArchModularizedSubsystem implements TitanSubsystem {
 
         this.prepare_volume_manager();
         this.prepare_uofs();
+        if ( this.mFileSystem != null && this.mVolumeManager != null && this.recoveryDaemon == null ) {
+            StorageRecoveryDaemon recovery = new StorageRecoveryDaemon( this.mFileSystem, this.mVolumeManager );
+            recovery.recoverOnStartup( this.isEnabled( this.mbEnableJournalRecovery ) );
+            recovery.start();
+            this.recoveryDaemon = recovery;
+        }
         this.prepare_storage_lifecycle_service();
         this.prepare_uofs_transfer_service();
         this.prepare_instrumentation();
@@ -145,7 +153,8 @@ public class Titan extends ArchModularizedSubsystem implements TitanSubsystem {
                 this.tritiumSystem().getDispenserCenter()
         );
         FileSystemConfig fileSystemConfig = new KernelFileSystemConfig( this.configMap( "storage", "uofs" ) );
-        this.mFileSystem = new UniformObjectFileSystem( driver, fileSystemConfig );
+        this.mFileSystem = this.mVolumeManager == null ? new UniformObjectFileSystem( driver, fileSystemConfig )
+                : UniformObjectFileSystem.forStorageHost( driver, fileSystemConfig );
 
         this.infoLifecycle( "<Titan> Constructing component `UOFS`.", LogStatuses.StatusDone );
     }
@@ -229,7 +238,10 @@ public class Titan extends ArchModularizedSubsystem implements TitanSubsystem {
 
     @Override
     public void terminate() {
-
+        if ( this.recoveryDaemon != null ) {
+            this.recoveryDaemon.close();
+            this.recoveryDaemon = null;
+        }
     }
 
     @Override

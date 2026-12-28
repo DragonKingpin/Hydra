@@ -1,8 +1,8 @@
 package com.pinecone.hydra.storage.file.external;
 
+import com.pinecone.hydra.system.ko.kom.lookup.ChildNameLookup;
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.framework.util.name.path.PathResolver;
-import com.pinecone.hydra.storage.StorageConstants;
 import com.pinecone.hydra.storage.file.KOMFileSystem;
 import com.pinecone.hydra.storage.file.entity.ElementNode;
 import com.pinecone.hydra.storage.file.entity.ExternalSymbolic;
@@ -53,29 +53,37 @@ public class TitanExternalFileSystemInstrument implements ExternalFileSystemInst
 
         this.pathSelector                   = new TitanExternalSymbolicSelector(
                 this.pathResolver, this.fileSystem.getMasterTrieTree(),this.folderManipulator, new GUIDNameManipulator[] { this.fileManipulator },
-                this.externalSymbolicManipulator
+                this.externalSymbolicManipulator, ChildNameLookup.from( this.fileMasterManipulator.getSkeletonMasterManipulator() )
         );
     }
 
     @Override
     public ElementNode queryElement( String path ) {
-        Path nativePath = this.resolveNativePath( path );
+        Binding binding = this.binding( path );
+        if ( binding == null ) {
+            return null;
+        }
+        Path nativePath = binding.mPath;
         if ( nativePath == null ) {
             return null;
         }
 
         File file = nativePath.toFile();
         if( file.isDirectory() ){
-            return new GenericNativeExternalFolder( file );
+            return new GenericNativeExternalFolder( file, binding.mContext );
         }
         else {
-            return new GenericNativeExternalFile( file );
+            return new GenericNativeExternalFile( file, binding.mContext );
         }
     }
 
     @Override
     public ExternalFolder affirmFolder( String path ) {
-        Path nativePath = this.resolveNativePath( path );
+        Binding binding = this.binding( path );
+        if ( binding == null ) {
+            return null;
+        }
+        Path nativePath = binding.mPath;
         if ( nativePath == null ) {
             return null;
         }
@@ -85,7 +93,7 @@ public class TitanExternalFileSystemInstrument implements ExternalFileSystemInst
         catch ( IOException e ) {
             throw new IllegalStateException( "Failed to create native external folder: " + path, e );
         }
-        return new GenericNativeExternalFolder( nativePath.toFile() );
+        return new GenericNativeExternalFolder( nativePath.toFile(), binding.mContext );
     }
 
     @Override
@@ -108,7 +116,25 @@ public class TitanExternalFileSystemInstrument implements ExternalFileSystemInst
         return false;
     }
 
+    private static final class Binding {
+        private final Path mPath;
+        private final ResolvedStorageContext mContext;
+
+        Binding( Path path, ResolvedStorageContext context ) {
+            this.mPath = path;
+            this.mContext = context;
+        }
+    }
+
     protected Path resolveNativePath( String path ) {
+        Binding binding = this.binding( path );
+        if ( binding == null ) {
+            return null;
+        }
+        return binding.mPath;
+    }
+
+    private Binding binding( String path ) {
         GUID guid = this.queryGUIDByPath(path);
         if( guid == null ) {
             return null;
@@ -121,7 +147,8 @@ public class TitanExternalFileSystemInstrument implements ExternalFileSystemInst
         String externalPath = this.normalizeUofsPath( this.fileSystem.getPath( externalSymbolic.getGuid() ) );
         String logicalPath = this.normalizeUofsPath( path );
         String remainingPath = this.resolveRemainingPath( logicalPath, externalPath, separator );
-        return this.resolveNativePath( externalSymbolic.getReparsedPoint(), remainingPath, separator );
+        ResolvedStorageContext context = new ResolvedStorageContext( this.fileSystem, externalSymbolic );
+        return new Binding( this.resolveNativePath( externalSymbolic.getReparsedPoint(), remainingPath, separator ), context );
     }
 
     @Override

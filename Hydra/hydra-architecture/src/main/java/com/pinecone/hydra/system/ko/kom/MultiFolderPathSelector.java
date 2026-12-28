@@ -1,5 +1,6 @@
 package com.pinecone.hydra.system.ko.kom;
 
+import com.pinecone.hydra.system.ko.kom.lookup.ChildNameLookup;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Stack;
@@ -12,12 +13,19 @@ import com.pinecone.hydra.system.ko.dao.GUIDNameManipulator;
 import com.pinecone.hydra.unit.imperium.ImperialTree;
 
 public class MultiFolderPathSelector implements PathSelector {
+    protected final ChildNameLookup           mChildLookup;
     protected PathResolver                    pathResolver;
     protected ImperialTree                    imperialTree;
     protected GUIDNameManipulator[]           dirManipulators;
     protected GUIDNameManipulator[]           fileManipulators;
 
     public MultiFolderPathSelector(PathResolver pathResolver, ImperialTree trieTree, GUIDNameManipulator[] dirMans, GUIDNameManipulator[] fileMans ) {
+        this( pathResolver, trieTree, dirMans, fileMans, ChildNameLookup.UNSUPPORTED );
+    }
+
+    public MultiFolderPathSelector( PathResolver pathResolver, ImperialTree trieTree, GUIDNameManipulator[] dirMans,
+                                    GUIDNameManipulator[] fileMans, ChildNameLookup lookup ) {
+        this.mChildLookup = java.util.Objects.requireNonNull( lookup );
         this.pathResolver         = pathResolver;
         this.imperialTree = trieTree;
         this.dirManipulators      = dirMans;
@@ -119,7 +127,15 @@ public class MultiFolderPathSelector implements PathSelector {
             }
             else {
                 // Case3: For middle and last parts, retrieve children GUIDs using distributedTrieTree
-                guids = this.imperialTree.fetchChildrenGuids( parentGuid );
+                ChildNameLookup.Scope scope;
+                if ( depth == parts.size() - 1 ) {
+                    scope = ChildNameLookup.Scope.TERMINAL;
+                }
+                else {
+                    scope = ChildNameLookup.Scope.BRANCH;
+                }
+                guids = this.mChildLookup.candidates( this.imperialTree, parentGuid, currentPart,
+                        scope );
             }
 
             if ( guids == null || guids.isEmpty() ) {
@@ -158,7 +174,7 @@ public class MultiFolderPathSelector implements PathSelector {
             else {
                 // Case2: If there's only one part, it could be either file or directory.
                 // 只有一个部分，可能是文件或文件夹，查询所有操纵器. [且必须是Root]
-                guids = /*this.*/fetchAllGuidsRootCase( currentPart );
+                guids = /*this.*/this.fetchAllGuidsRootCase( currentPart );
             }
         }
         else {

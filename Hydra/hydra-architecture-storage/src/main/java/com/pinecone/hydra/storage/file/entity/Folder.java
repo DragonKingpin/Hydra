@@ -31,6 +31,13 @@ public interface Folder extends ElementNode {
 
     ExternalSymbolic createExternalSymbolic( String name, String reparsedPoint );
 
+    default ExternalSymbolic createExternalSymbolic( String name, String reparsedPoint, String szConfig ) {
+        if ( szConfig != null ) {
+            throw new UnsupportedOperationException( "Mount configuration is unavailable." );
+        }
+        return this.createExternalSymbolic( name, reparsedPoint );
+    }
+
     KOMFileSystem getFileTree();
 
     boolean containsKey  ( String key );

@@ -15,6 +15,7 @@ public class GrpcClientConfig extends JSONConfig implements PatriarchalConfig {
     private final long    idleTimeoutMillis;
     private final long    keepAliveTimeSeconds;
     private final long    keepAliveTimeoutSeconds;
+    private final boolean keepAliveWithoutCalls;
 
     private final boolean autoReconnect;
 
@@ -49,6 +50,7 @@ public class GrpcClientConfig extends JSONConfig implements PatriarchalConfig {
         this.keepAliveTimeoutSeconds = this.containsKey( "keepAliveTimeSec" )
                 ? this.optLong( "keepAliveTimeoutSec", 10L )
                 : this.optLong( "keepAliveAckTimeoutSec", 10L );
+        this.keepAliveWithoutCalls = this.optBoolean( "keepAliveWithoutCalls", true );
 
         this.autoReconnect = this.optBoolean( "autoReconnect", true );
         this.enableHeartbeat = this.optBoolean( "enableHeartbeat", false );
@@ -82,6 +84,10 @@ public class GrpcClientConfig extends JSONConfig implements PatriarchalConfig {
 
     public long getKeepAliveTimeoutSeconds() {
         return this.keepAliveTimeoutSeconds;
+    }
+
+    public boolean isKeepAliveWithoutCalls() {
+        return this.keepAliveWithoutCalls;
     }
 
     public boolean isAutoReconnect() {

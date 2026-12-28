@@ -15,6 +15,9 @@ public class ShuttleConfigValidator implements Pinenut {
         if ( this.blank( config.getDefaultTarget() ) ) {
             throw new ShuttleException( ShuttleErrorCode.InvalidConfig, "Default shuttle target is blank." );
         }
+        if ( config.getTimeout() != null && config.getTimeout().getCopyResponseTimeoutMillis() <= 0 ) {
+            throw new ShuttleException( ShuttleErrorCode.InvalidConfig, "timeout.copyResponseTimeoutMillis must be positive." );
+        }
         if ( config.getTargets() == null || config.getTargets().isEmpty() ) {
             throw new ShuttleException( ShuttleErrorCode.InvalidConfig, "At least one shuttle target is required." );
         }

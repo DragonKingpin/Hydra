@@ -6,6 +6,15 @@ public class ShuttleTimeoutConfig implements Pinenut {
     protected long connectTimeoutMillis;
     protected long connectionRequestTimeoutMillis;
     protected long responseTimeoutMillis;
+    protected long copyResponseTimeoutMillis = 300000L;
+
+    public long getCopyResponseTimeoutMillis() {
+        return this.copyResponseTimeoutMillis;
+    }
+
+    public void setCopyResponseTimeoutMillis( long value ) {
+        this.copyResponseTimeoutMillis = value;
+    }
 
     public long getConnectTimeoutMillis() {
         return this.connectTimeoutMillis;

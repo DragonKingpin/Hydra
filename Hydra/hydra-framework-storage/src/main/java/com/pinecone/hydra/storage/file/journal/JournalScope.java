@@ -18,7 +18,13 @@ public class JournalScope implements Pinenut {
         if ( journalInstrument == null ) {
             return new JournalScope( null, null );
         }
-        return new JournalScope( journalInstrument, journalInstrument.begin( type, fileNode.getGuid(), fileNode.getPath() ) );
+        GUID fileGuid = fileNode.getGuid();
+        String path = fileNode.getPath();
+        String before = null;
+        if ( type != JournalType.COMPOSE ) {
+            before = JournalPayloads.fileNode( fileNode );
+        }
+        return new JournalScope( journalInstrument, journalInstrument.begin( type, fileGuid, path, before ) );
     }
 
     public boolean isEnabled() {

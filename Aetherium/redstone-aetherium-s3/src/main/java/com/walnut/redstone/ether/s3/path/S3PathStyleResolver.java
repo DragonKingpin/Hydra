@@ -1,6 +1,5 @@
 package com.walnut.redstone.ether.s3.path;
 
-import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 
@@ -10,7 +9,7 @@ import com.walnut.redstone.ether.s3.error.S3ProtocolException;
 
 public class S3PathStyleResolver implements Pinenut {
     public String normalizeBucketName( String bucketName ) {
-        String ret = this.decode( bucketName ).trim();
+        String ret = bucketName == null ? "" : bucketName.trim();
         if ( ret.isEmpty() || ret.contains( "/" ) ) {
             throw new S3ProtocolException( S3ErrorCode.INVALID_ARGUMENT, "Bucket name is invalid." );
         }
@@ -18,24 +17,41 @@ public class S3PathStyleResolver implements Pinenut {
     }
 
     public String normalizeKey( String key ) {
-        String ret = this.decode( key == null ? "" : key );
-        ret = ret.replace( "\\", "/" );
-        while ( ret.startsWith( "/" ) ) {
-            ret = ret.substring( 1 );
-        }
-        if ( ret.isEmpty() ) {
+        String value = this.normalizePrefix( key );
+        if ( value.isEmpty() ) {
             throw new S3ProtocolException( S3ErrorCode.INVALID_ARGUMENT, "Object key should not be blank." );
         }
-        return ret;
+        return value;
     }
 
+    // Servlet query parameters and application keys are already decoded.
     public String normalizePrefix( String prefix ) {
-        String ret = this.decode( prefix == null ? "" : prefix );
-        ret = ret.replace( "\\", "/" );
-        while ( ret.startsWith( "/" ) ) {
-            ret = ret.substring( 1 );
+        String value = prefix == null ? "" : prefix;
+        if ( !value.equals( value.trim() ) || value.contains( "\\" ) || value.startsWith( "/" )
+                || value.contains( "//" ) || value.indexOf( '\0' ) >= 0 || value.indexOf( ':' ) >= 0 ) {
+            throw new S3ProtocolException( S3ErrorCode.INVALID_ARGUMENT, "Unsupported object path." );
         }
-        return ret;
+        for ( String segment : value.split( "/" ) ) {
+            if ( !segment.equals( segment.trim() ) || segment.endsWith( "." )
+                    || segment.regionMatches( true, 0, ".uofs-mpu-", 0, 10 )
+                    || segment.regionMatches( true, 0, ".uofs-stage-", 0, 12 )
+                    || ".uofs-directory-v1".equalsIgnoreCase( segment ) ) {
+                throw new S3ProtocolException( S3ErrorCode.INVALID_ARGUMENT, "Unsupported object key segment." );
+            }
+            if ( ".".equals( segment ) || "..".equals( segment ) ) {
+                throw new S3ProtocolException( S3ErrorCode.INVALID_ARGUMENT, "Relative object paths are not supported." );
+            }
+        }
+        return value;
+    }
+
+    public String decodePath( String path ) {
+        try {
+            return URLDecoder.decode( path.replace( "+", "%2B" ), StandardCharsets.UTF_8 );
+        }
+        catch ( IllegalArgumentException ex ) {
+            throw new S3ProtocolException( S3ErrorCode.INVALID_ARGUMENT, "Invalid path encoding." );
+        }
     }
 
     public String displayPath( String key ) {
@@ -44,27 +60,13 @@ public class S3PathStyleResolver implements Pinenut {
     }
 
     public String keyFromRequestPath( String pathWithinMapping, String bucketName ) {
-        String value = pathWithinMapping == null ? "" : pathWithinMapping.trim();
-        while ( value.startsWith( "/" ) ) {
-            value = value.substring( 1 );
+        String path = pathWithinMapping == null ? "" : pathWithinMapping;
+        int start = path.startsWith( "/" ) ? 1 : 0;
+        int slash = path.indexOf( '/', start );
+        if ( slash < 0 || !this.decodePath( path.substring( start, slash ) ).equals( bucketName ) ) {
+            throw new S3ProtocolException( S3ErrorCode.INVALID_ARGUMENT, "Invalid bucket path." );
         }
-        String prefix = bucketName + "/";
-        if ( value.startsWith( prefix ) ) {
-            value = value.substring( prefix.length() );
-        }
-        return this.normalizeKey( value );
-    }
-
-    protected String decode( String value ) {
-        try {
-            return URLDecoder.decode( value == null ? "" : value, StandardCharsets.UTF_8.name() );
-        }
-        catch ( UnsupportedEncodingException ex ) {
-            throw new IllegalStateException( ex );
-        }
+        String value = path.substring( slash + 1 );
+        return this.normalizeKey( this.decodePath( value ) );
     }
 }
-
-
-
-

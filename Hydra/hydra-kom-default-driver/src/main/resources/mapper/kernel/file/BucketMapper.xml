@@ -5,20 +5,65 @@
 
 <mapper namespace="com.pinecone.hydra.file.ibatis.BucketMapper">
 
+    <sql id="BucketColumns">
+        id, guid, bucket_identifier AS bucketIdentifier, user_identifier AS userIdentifier,
+        bucket_name AS bucketName, volume_guid AS volumeGuid, bucket_status AS status,
+        ext_config AS extConfig, create_time AS createTime, update_time AS updateTime
+    </sql>
+
+    <select id="lockBindableVolume" resultType="string">
+        SELECT guid FROM hydra_volume
+        WHERE guid = #{volumeGuid} AND status = 'READY'
+          AND mapping_mode IN ('VOLUME_DIRECT_OBJECT', 'VOLUME_BLOCK_EXTENT')
+        FOR UPDATE
+    </select>
+
+    <update id="recreate">
+        UPDATE hydra_uofs_bucket
+        SET guid = #{bucket.guid}, bucket_identifier = #{bucket.bucketIdentifier},
+            volume_guid = #{bucket.volumeGuid}, bucket_status = 'READY', ext_config = #{bucket.extConfig},
+            create_time = CURRENT_TIMESTAMP, update_time = CURRENT_TIMESTAMP
+        WHERE guid = #{previousGuid} AND bucket_status = 'DELETED'
+          AND BINARY user_identifier = #{bucket.userIdentifier} AND BINARY bucket_name = #{bucket.bucketName}
+          AND NOT EXISTS (SELECT 1 FROM hydra_uofs_nodes WHERE bucket_guid = #{previousGuid})
+          AND NOT EXISTS (SELECT 1 FROM hydra_uofs_node_tree WHERE bucket_guid = #{previousGuid})
+          AND NOT EXISTS (SELECT 1 FROM hydra_uofs_node_cache_path WHERE bucket_guid = #{previousGuid})
+          AND NOT EXISTS (SELECT 1 FROM hydra_uofs_files WHERE bucket_guid = #{previousGuid})
+          AND NOT EXISTS (SELECT 1 FROM hydra_uofs_folders WHERE bucket_guid = #{previousGuid})
+          AND NOT EXISTS (SELECT 1 FROM hydra_uofs_symbolic WHERE bucket_guid = #{previousGuid})
+          AND NOT EXISTS (SELECT 1 FROM hydra_uofs_journal WHERE bucket_guid = #{previousGuid})
+          AND NOT EXISTS (SELECT 1 FROM hydra_uofs_journal_item WHERE bucket_guid = #{previousGuid})
+          AND NOT EXISTS (SELECT 1 FROM hydra_uofs_fat_chunk WHERE bucket_guid = #{previousGuid})
+          AND NOT EXISTS (SELECT 1 FROM hydra_uofs_fat_chunk_location WHERE bucket_guid = #{previousGuid})
+          AND NOT EXISTS (SELECT 1 FROM hydra_uofs_file_reclaim_intent WHERE bucket_guid = #{previousGuid})
+          AND NOT EXISTS (SELECT 1 FROM hydra_uofs_staging_file_segment WHERE bucket_guid = #{previousGuid})
+          AND NOT EXISTS (SELECT 1 FROM hydra_storage_lifecycle_task WHERE target_guid = #{previousGuid}
+                          AND task_type IN ('BUCKET_PURGE', 'BUCKET_FORMAT') AND status IN ('PREPARED', 'RUNNING'))
+    </update>
+
+    <select id="listReady" resultType="com.pinecone.hydra.storage.bucket.GenericBucket">
+        SELECT <include refid="BucketColumns"/> FROM hydra_uofs_bucket
+        WHERE bucket_status = 'READY' ORDER BY create_time DESC, id DESC LIMIT #{limit}
+    </select>
+
     <insert id="insert">
-        INSERT INTO `hydra_uofs_bucket` ( `guid`, `bucket_identifier`, `user_identifier`, `bucket_name`, `volume_guid`, `ext_config` ) VALUES ( #{guid}, #{bucketIdentifier}, #{userIdentifier}, #{bucketName}, #{volumeGuid}, #{extConfig} )
+        INSERT INTO hydra_uofs_bucket (guid, bucket_identifier, user_identifier, bucket_name, volume_guid, ext_config)
+        VALUES (#{guid}, #{bucketIdentifier}, #{userIdentifier}, #{bucketName}, #{volumeGuid}, #{extConfig})
     </insert>
 
     <update id="update">
-        UPDATE `hydra_uofs_bucket` SET `bucket_identifier` = #{bucketIdentifier}, `user_identifier` = #{userIdentifier}, `bucket_name` = #{bucketName}, `volume_guid` = #{volumeGuid}, `ext_config` = #{extConfig} WHERE `guid` = #{guid}
+        UPDATE hydra_uofs_bucket
+        SET bucket_identifier = #{bucketIdentifier}, user_identifier = #{userIdentifier}, bucket_name = #{bucketName},
+            volume_guid = #{volumeGuid}, ext_config = #{extConfig}
+        WHERE guid = #{guid} AND bucket_status = 'READY'
     </update>
 
     <update id="updateVolume">
-        UPDATE `hydra_uofs_bucket` SET `volume_guid` = #{volumeGuid} WHERE `guid` = #{guid}
+        UPDATE `hydra_uofs_bucket` SET `volume_guid` = #{volumeGuid} WHERE `guid` = #{guid} AND bucket_status = 'READY'
     </update>
 
     <update id="updateStatus">
-        UPDATE `hydra_uofs_bucket` SET `bucket_status` = #{status} WHERE `guid` = #{guid}
+        UPDATE `hydra_uofs_bucket` SET `bucket_status` = #{status} WHERE `guid` = #{guid} AND bucket_status = 'READY'
     </update>
 
     <delete id="remove">
@@ -26,24 +71,26 @@
     </delete>
 
     <select id="get" resultType="com.pinecone.hydra.storage.bucket.GenericBucket">
-        SELECT `id`, `guid`, `bucket_identifier` AS bucketIdentifier, `user_identifier` AS userIdentifier, `bucket_name` AS bucketName, `volume_guid` AS volumeGuid, `bucket_status` AS status, `ext_config` AS extConfig, `create_time` AS createTime, `update_time` AS updateTime FROM `hydra_uofs_bucket` WHERE `guid` = #{guid}
+        SELECT <include refid="BucketColumns"/> FROM `hydra_uofs_bucket` WHERE `guid` = #{guid}
     </select>
 
     <select id="getByBucketIdentifier" resultType="com.pinecone.hydra.storage.bucket.GenericBucket">
-        SELECT `id`, `guid`, `bucket_identifier` AS bucketIdentifier, `user_identifier` AS userIdentifier, `bucket_name` AS bucketName, `volume_guid` AS volumeGuid, `bucket_status` AS status, `ext_config` AS extConfig, `create_time` AS createTime, `update_time` AS updateTime FROM `hydra_uofs_bucket` WHERE `bucket_identifier` = #{bucketIdentifier}
+        SELECT <include refid="BucketColumns"/> FROM `hydra_uofs_bucket` WHERE `bucket_identifier` = #{bucketIdentifier}
     </select>
 
     <select id="getByUserIdentifierAndBucket" resultType="com.pinecone.hydra.storage.bucket.GenericBucket">
-        SELECT `id`, `guid`, `bucket_identifier` AS bucketIdentifier, `user_identifier` AS userIdentifier, `bucket_name` AS bucketName, `volume_guid` AS volumeGuid, `bucket_status` AS status, `ext_config` AS extConfig, `create_time` AS createTime, `update_time` AS updateTime FROM `hydra_uofs_bucket` WHERE `user_identifier` = #{userIdentifier} AND `bucket_name` = #{bucketName}
+        SELECT <include refid="BucketColumns"/> FROM hydra_uofs_bucket
+        WHERE user_identifier = #{userIdentifier} AND bucket_name = #{bucketName}
     </select>
 
     <select id="listAll" resultType="com.pinecone.hydra.storage.bucket.GenericBucket">
-        SELECT `id`, `guid`, `bucket_identifier` AS bucketIdentifier, `user_identifier` AS userIdentifier, `bucket_name` AS bucketName, `volume_guid` AS volumeGuid, `bucket_status` AS status, `ext_config` AS extConfig, `create_time` AS createTime, `update_time` AS updateTime FROM `hydra_uofs_bucket` ORDER BY `create_time` DESC
+        SELECT <include refid="BucketColumns"/> FROM `hydra_uofs_bucket` WHERE bucket_status = 'READY' ORDER BY `create_time` DESC
     </select>
 
     <select id="count" resultType="long">
         SELECT COUNT( `id` ) FROM `hydra_uofs_bucket`
         <where>
+          bucket_status != 'DELETED'
           <if test='userIdentifier != null and userIdentifier != ""'>
             AND `user_identifier` = #{userIdentifier}
           </if>
@@ -57,21 +104,22 @@
     </select>
 
     <select id="countByVolumeGuid" resultType="long">
-        SELECT COUNT( `id` ) FROM `hydra_uofs_bucket` WHERE `volume_guid` = #{volumeGuid}
+        SELECT COUNT( `id` ) FROM `hydra_uofs_bucket` WHERE `volume_guid` = #{volumeGuid} AND bucket_status != 'DELETED'
     </select>
 
     <select id="listByVolumeGuid" resultType="com.pinecone.hydra.storage.bucket.GenericBucket">
-        SELECT `id`, `guid`, `bucket_identifier` AS bucketIdentifier, `user_identifier` AS userIdentifier, `bucket_name` AS bucketName, `volume_guid` AS volumeGuid, `bucket_status` AS status, `ext_config` AS extConfig, `create_time` AS createTime, `update_time` AS updateTime
+        SELECT <include refid="BucketColumns"/>
         FROM `hydra_uofs_bucket`
-        WHERE `volume_guid` = #{volumeGuid}
+        WHERE `volume_guid` = #{volumeGuid} AND bucket_status != 'DELETED'
         ORDER BY `create_time` DESC, `id` DESC
         LIMIT #{limit} OFFSET #{offset}
     </select>
 
     <select id="listPage" resultType="com.pinecone.hydra.storage.bucket.GenericBucket">
-        SELECT `id`, `guid`, `bucket_identifier` AS bucketIdentifier, `user_identifier` AS userIdentifier, `bucket_name` AS bucketName, `volume_guid` AS volumeGuid, `bucket_status` AS status, `ext_config` AS extConfig, `create_time` AS createTime, `update_time` AS updateTime
+        SELECT <include refid="BucketColumns"/>
         FROM `hydra_uofs_bucket`
         <where>
+          bucket_status != 'DELETED'
           <if test='userIdentifier != null and userIdentifier != ""'>
             AND `user_identifier` = #{userIdentifier}
           </if>

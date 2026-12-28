@@ -17,6 +17,15 @@ public interface BucketMapper extends BucketManipulator {
     void insert( Bucket bucket );
 
     @Override
+    String lockBindableVolume( @Param( "volumeGuid" ) GUID volumeGuid );
+
+    @Override
+    int recreate( @Param( "previousGuid" ) GUID previousGuid, @Param( "bucket" ) Bucket bucket );
+
+    @Override
+    List<GenericBucket> listReady( @Param( "limit" ) int limit );
+
+    @Override
     void update( Bucket bucket );
 
     @Override

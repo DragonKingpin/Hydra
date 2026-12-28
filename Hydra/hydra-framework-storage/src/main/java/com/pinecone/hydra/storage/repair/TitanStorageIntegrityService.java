@@ -1,5 +1,7 @@
 package com.pinecone.hydra.storage.repair;
 
+import com.pinecone.hydra.storage.volume.medium.MediumIdentity;
+import com.pinecone.ulf.util.guid.GUIDs;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -13,6 +15,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.hydra.storage.file.KOMFileSystem;
@@ -24,8 +27,11 @@ import com.pinecone.hydra.storage.file.fat.entity.FileChunkLocationType;
 import com.pinecone.hydra.storage.fsck.StorageFsckIssue;
 import com.pinecone.hydra.storage.fsck.StorageFsckReport;
 import com.pinecone.hydra.storage.volume.VolumeManager;
+import com.pinecone.hydra.storage.volume.block.SimpleVolume;
+import com.pinecone.hydra.storage.volume.core.VolumeExtent;
 import com.pinecone.hydra.storage.volume.core.Volume;
 import com.pinecone.hydra.storage.volume.core.VolumeFreeIntent;
+import com.pinecone.hydra.storage.volume.core.VolumeFreeIntentStatus;
 import com.pinecone.hydra.storage.volume.core.VolumeMappingMode;
 import com.pinecone.hydra.storage.volume.core.VolumeType;
 import com.pinecone.hydra.unit.imperium.entity.TreeNode;
@@ -144,6 +150,7 @@ public class TitanStorageIntegrityService implements StorageIntegrityService {
             }
         } );
 
+        this.inspectReclaimOwnership( report );
         this.finishReport( report );
         return report;
     }
@@ -157,6 +164,7 @@ public class TitanStorageIntegrityService implements StorageIntegrityService {
         Map<GUID, Volume> volumes = this.loadVolumes( report );
         Map<GUID, List<FileChunkLocation>> locationsByVolume = this.loadLocationsByVolume( fat, report );
         Set<String> referencedObjects = new HashSet<>();
+        this.inspectCapacity( report, referencedObjects );
 
         for ( List<FileChunkLocation> locations : locationsByVolume.values() ) {
             for ( FileChunkLocation location : locations ) {
@@ -292,12 +300,16 @@ public class TitanStorageIntegrityService implements StorageIntegrityService {
         Volume volume = this.volumeManager.loadVolume( issue.getVolumeGuid() );
         Path root = Paths.get( volume.getObjectRoot() ).normalize();
         Path relative = root.relativize( source.normalize() );
-        Path target = root.resolve( ".titan" )
+        Path home = root.resolve( this.volumeManager.getConfig().getTitanHomeDirectory() );
+        if ( !source.normalize().startsWith( root ) || source.normalize().equals( home.resolve( "volume.identity" ) ) ) {
+            throw new IOException( "Not an orphan object." );
+        }
+        Path target = home
                 .resolve( "lost+found" )
                 .resolve( LocalDateTime.now().format( DateTimeFormatter.ofPattern( "yyyyMMddHHmmss" ) ) )
                 .resolve( relative )
                 .normalize();
-        Files.createDirectories( target.getParent() );
+        MediumIdentity.requireDirectories( home, target.getParent(), true );
         Files.move( source, target, StandardCopyOption.REPLACE_EXISTING );
     }
 
@@ -402,7 +414,34 @@ public class TitanStorageIntegrityService implements StorageIntegrityService {
         if ( volume == null || volume.getVolumeType() != VolumeType.SIMPLE ) {
             return;
         }
-        long expected = this.expectedCommittedBytes( volume, locations == null ? List.of() : locations );
+        List<FileChunkLocation> live = locations == null ? List.of() : locations;
+        long expected;
+        if ( volume instanceof SimpleVolume && volume.getMappingMode() != VolumeMappingMode.VOLUME_DIRECT_OBJECT ) {
+            VolumeExtent backing = ( (SimpleVolume) volume ).getBackingExtent();
+            if ( backing == null || backing.getPhysicalAccessor() == null ) {
+                return;
+            }
+            try {
+                // Match UniformVolumeManager.syncSimpleCommittedBytes. Thin files grow by allocation units;
+                // releasing an extent need not truncate the backing file.
+                expected = backing.getPhysicalAccessor().getCommittedBytes();
+            }
+            catch ( IOException e ) {
+                report.getIssues().add( this.issue( DomainVolume, SeverityError, "VOLUME_USAGE_UNAVAILABLE",
+                        "Cannot read physical committed bytes.", volume.getGuid(), null, null, null,
+                        volume.getGuid(), null, null, null, null, null, false ) );
+                return;
+            }
+            long liveEnd = this.expectedCommittedBytes( volume, live );
+            if ( liveEnd > 0L && liveEnd > expected - backing.getPhysicalOffset() ) {
+                report.getIssues().add( this.issue( DomainVolume, SeverityError, "VOLUME_EXTENT_TRUNCATED",
+                        "A live block extends beyond the backing file.", volume.getGuid(), null, null, null,
+                        volume.getGuid(), null, null, String.valueOf( expected ), String.valueOf( liveEnd ), null, false ) );
+            }
+        }
+        else {
+            expected = this.expectedCommittedBytes( volume, live );
+        }
         if ( expected >= 0L && expected != volume.getCommittedBytes() ) {
             report.getIssues().add( this.issue(
                     DomainVolume,
@@ -445,8 +484,10 @@ public class TitanStorageIntegrityService implements StorageIntegrityService {
         }
         try {
             final long[] size = new long[] { 0L };
-            try ( java.util.stream.Stream<Path> stream = Files.walk( root ) ) {
+            try ( Stream<Path> stream = Files.walk( root ) ) {
                 stream.filter( Files::isRegularFile )
+                        .filter( path -> !path.normalize().equals( MediumIdentity.marker( root.normalize(),
+                                this.volumeManager.getConfig().getTitanHomeDirectory() ) ) )
                         .filter( path -> !this.isLostFoundPath( root, path ) )
                         .forEach( path -> {
                             try {
@@ -461,6 +502,57 @@ public class TitanStorageIntegrityService implements StorageIntegrityService {
         catch ( IOException e ) {
             return -1L;
         }
+    }
+
+    private void inspectReclaimOwnership( StorageFsckReport report ) {
+        this.fileSystem.getFileMasterManipulator().compositionTransaction( tx -> {
+            for ( GUID id : tx.list( "SELECT files.guid FROM hydra_uofs_files files "
+                    + "LEFT JOIN hydra_uofs_node_tree edge ON edge.guid=files.guid "
+                    + "LEFT JOIN hydra_uofs_staging_file_segment segment ON segment.file_guid=files.guid "
+                    + "LEFT JOIN hydra_uofs_file_reclaim_intent intent ON intent.file_guid=files.guid "
+                    + "WHERE edge.id IS NULL AND segment.id IS NULL AND intent.id IS NULL",
+                    row -> GUIDs.GUID128( row.getString( 1 ) ) ) ) {
+                report.getIssues().add( this.issue( DomainUofs, SeverityError, "DETACHED_WITHOUT_OWNER",
+                        "Detached file without staging or reclaim owner.", null, id, null, null, null,
+                        null, null, null, null, null, false ) );
+            }
+            for ( GUID id : tx.list( "SELECT intent.file_guid FROM hydra_uofs_file_reclaim_intent intent "
+                    + "LEFT JOIN hydra_uofs_files files ON files.guid=intent.file_guid "
+                    + "WHERE intent.status='REVIEW' OR intent.next_retry_time<DATE_SUB(NOW(),INTERVAL 10 MINUTE) "
+                    + "OR (intent.reason='STAGING' AND files.id IS NULL) "
+                    + "OR EXISTS (SELECT 1 FROM hydra_uofs_node_tree edge WHERE edge.guid=intent.file_guid)",
+                    row -> GUIDs.GUID128( row.getString( 1 ) ) ) ) {
+                report.getIssues().add( this.issue( DomainUofs, SeverityWarning, "RECLAIM_NEEDS_REVIEW",
+                        "Overdue or inconsistent reclaim ownership.", null, id, null, null, null,
+                        null, null, null, null, null, false ) );
+            }
+            return null;
+        } );
+    }
+
+    private void inspectCapacity( StorageFsckReport report, Set<String> referenced ) {
+        this.fileSystem.getFileMasterManipulator().compositionTransaction( tx -> {
+            tx.list( "SELECT volume_guid,object_key,status,update_time<DATE_SUB(NOW(),INTERVAL 15 MINUTE) "
+                    + "FROM hydra_volume_capacity_reservation", row -> {
+                GUID volume = GUIDs.GUID128( row.getString( 1 ) );
+                referenced.add( this.objectRef( volume, row.getString( 2 ) ) );
+                if ( "REVIEW".equals( row.getString( 3 ) ) || row.getBoolean( 4 ) ) {
+                    report.getIssues().add( this.issue( DomainVolume, SeverityWarning, "CAPACITY_NEEDS_REVIEW",
+                            "Unsettled direct object reservation.", null, null, null, null, volume,
+                            row.getString( 2 ), null, null, null, null, false ) );
+                }
+                return true;
+            } );
+            for ( GUID volume : tx.list( "SELECT volume.guid FROM hydra_volume volume WHERE "
+                    + "volume.mapping_mode='VOLUME_DIRECT_OBJECT' AND volume.logical_size<volume.committed_bytes"
+                    + "+(SELECT COALESCE(SUM(charge.length_bytes),0) FROM hydra_volume_capacity_reservation charge "
+                    + "WHERE charge.volume_guid=volume.guid)", row -> GUIDs.GUID128( row.getString( 1 ) ) ) ) {
+                report.getIssues().add( this.issue( DomainVolume, SeverityError, "DIRECT_CAPACITY_EXCEEDED",
+                        "Direct volume exceeds logical capacity.", null, null, null, null, volume,
+                        null, null, null, null, null, false ) );
+            }
+            return null;
+        } );
     }
 
     protected void inspectOrphanObjects(
@@ -478,9 +570,10 @@ public class TitanStorageIntegrityService implements StorageIntegrityService {
         if ( !Files.exists( root ) ) {
             return;
         }
-        try ( java.util.stream.Stream<Path> stream = Files.walk( root ) ) {
+        try ( Stream<Path> stream = Files.walk( root ) ) {
             stream.filter( Files::isRegularFile ).forEach( path -> {
-                if ( this.isLostFoundPath( root, path ) ) {
+                if ( path.equals( MediumIdentity.marker( root, this.volumeManager.getConfig().getTitanHomeDirectory() ) )
+                        || this.isLostFoundPath( root, path ) ) {
                     return;
                 }
                 String objectKey = root.relativize( path.normalize() ).toString().replace( '\\', '/' );
@@ -526,8 +619,18 @@ public class TitanStorageIntegrityService implements StorageIntegrityService {
         }
     }
 
+    private boolean isRetiredVolume( GUID guid ) {
+        try {
+            return "DELETED".equals( this.volumeManager.affirmVolumeRecord( guid ).getStatus() );
+        }
+        catch ( IllegalArgumentException missing ) {
+            return false;
+        }
+    }
+
     protected void inspectFreeIntents( StorageFsckReport report, Set<GUID> volumeGuids ) {
         Map<GUID, GUID> sourceIntentGuids = new HashMap<>();
+        Map<GUID, Boolean> retired = new HashMap<>();
         int offset = 0;
         while ( true ) {
             List<VolumeFreeIntent> intents = this.volumeManager.listVolumeFreeIntentPage( offset, PAGE_SIZE );
@@ -536,7 +639,10 @@ public class TitanStorageIntegrityService implements StorageIntegrityService {
             }
             report.setScannedFreeIntents( report.getScannedFreeIntents() + intents.size() );
             for ( VolumeFreeIntent intent : intents ) {
-                if ( intent.getVolumeGuid() == null || !volumeGuids.contains( intent.getVolumeGuid() ) ) {
+                GUID volume = intent.getVolumeGuid();
+                boolean historical = intent.getStatus() != null && intent.getStatus() != VolumeFreeIntentStatus.PENDING;
+                if ( volume == null || ( !volumeGuids.contains( volume )
+                        && !( historical && retired.computeIfAbsent( volume, this::isRetiredVolume ) ) ) ) {
                     report.getIssues().add( this.issue(
                             DomainVolume,
                             SeverityWarning,
@@ -640,7 +746,7 @@ public class TitanStorageIntegrityService implements StorageIntegrityService {
 
     protected boolean isLostFoundPath( Path root, Path path ) {
         Path relative = root.normalize().relativize( path.normalize() );
-        return relative.toString().replace( '\\', '/' ).startsWith( ".titan/lost+found/" );
+        return relative.startsWith( Paths.get( this.volumeManager.getConfig().getTitanHomeDirectory(), "lost+found" ) );
     }
 
     protected String objectRef( GUID volumeGuid, String objectKey ) {

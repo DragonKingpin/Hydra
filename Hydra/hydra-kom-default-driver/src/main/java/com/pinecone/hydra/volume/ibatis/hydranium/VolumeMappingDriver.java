@@ -18,7 +18,7 @@ public class VolumeMappingDriver extends ArchMappingDriver implements KOIMapping
         super( superiorProcess, ibatisClient, dispenserCenter, VolumeMappingDriver.class.getPackageName().replace( "hydranium", "" ) );
         ibatisClient.addXMLObjectScope( "mapper.kernel.volume" );
 
-        this.mKOIMasterManipulator = new VolumeMasterManipulatorImpl( this );
+        this.mKOIMasterManipulator = new VolumeMasterManipulatorImpl( this, ibatisClient );
     }
 
     @Override

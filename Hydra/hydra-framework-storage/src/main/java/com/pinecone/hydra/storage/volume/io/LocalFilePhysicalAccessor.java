@@ -1,5 +1,9 @@
 package com.pinecone.hydra.storage.volume.io;
 
+import com.pinecone.hydra.storage.volume.medium.MediumUnavailableException;
+import com.pinecone.hydra.storage.volume.medium.MediumIdentity;
+import java.nio.file.LinkOption;
+import java.util.Objects;
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.hydra.storage.volume.config.TitanVolumeDefaults;
 import com.pinecone.hydra.storage.volume.core.VolumeAllocationMode;
@@ -8,7 +12,6 @@ import com.pinecone.hydra.storage.volume.core.VolumePhysicalType;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 
@@ -20,6 +23,9 @@ public class LocalFilePhysicalAccessor implements PhysicalAccessor {
     protected VolumeAllocationMode mAllocationMode;
     protected long        mnAllocationUnit;
     protected FileChannel mChannel;
+    private final MediumIdentity mIdentity;
+    private final Object mFileKey;
+    private volatile long mnMinimum;
 
     public LocalFilePhysicalAccessor( GUID guid, String name, Path path, long capacity ) throws IOException {
         this( guid, name, path, capacity, VolumeAllocationMode.THICK, TitanVolumeDefaults.DefaultAllocationUnit );
@@ -42,23 +48,42 @@ public class LocalFilePhysicalAccessor implements PhysicalAccessor {
         this.mnCapacity  = capacity;
         this.mAllocationMode = allocationMode == null ? VolumeAllocationMode.THIN : allocationMode;
         this.mnAllocationUnit = allocationUnit <= 0L ? TitanVolumeDefaults.DefaultAllocationUnit : allocationUnit;
-        this.mChannel    = this.openChannel( path );
+        this.mIdentity = new MediumIdentity( path, guid.toString(), VolumePhysicalType.BLOCK, null );
+        long expectedSize;
         if ( this.mAllocationMode == VolumeAllocationMode.THICK ) {
-            this.ensureCapacity( this.mnCapacity );
+            expectedSize = capacity;
+        }
+        else {
+            expectedSize = 0L;
+        }
+        var attrs = this.mIdentity.verify( expectedSize );
+        this.mFileKey = attrs.fileKey();
+        this.mnMinimum = attrs.size();
+        this.mChannel = FileChannel.open( path, StandardOpenOption.READ, StandardOpenOption.WRITE,
+                LinkOption.NOFOLLOW_LINKS );
+        try {
+            this.verifyMedium();
+        }
+        catch ( IOException | RuntimeException failure ) {
+            this.mChannel.close();
+            throw failure;
         }
     }
 
-    protected FileChannel openChannel( Path path ) throws IOException {
-        Path parent = path.getParent();
-        if ( parent != null ) {
-            Files.createDirectories( parent );
+    @Override
+    public void verifyMedium() throws IOException {
+        var attrs = this.mIdentity.verify( this.mnMinimum );
+        if ( !Objects.equals( this.mFileKey, attrs.fileKey() ) || this.mChannel.size() < this.mnMinimum ) {
+            throw new MediumUnavailableException( "BLOCK medium changed: " + this.mGuid, null );
         }
-        return FileChannel.open(
-                path,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.READ,
-                StandardOpenOption.WRITE
-        );
+    }
+
+    @Override
+    public synchronized void provisionThick() throws IOException {
+        this.verifyMedium();
+        this.ensureCapacity( this.mnCapacity );
+        this.mChannel.force( true );
+        this.mAllocationMode = VolumeAllocationMode.THICK;
     }
 
     protected synchronized void ensureCommitted( long requiredEnd ) throws IOException {
@@ -69,7 +94,6 @@ public class LocalFilePhysicalAccessor implements PhysicalAccessor {
             requiredEnd = this.mnCapacity;
         }
         if ( this.mAllocationMode == VolumeAllocationMode.THICK ) {
-            this.ensureCapacity( this.mnCapacity );
             return;
         }
         long committed = this.mChannel.size();
@@ -88,8 +112,11 @@ public class LocalFilePhysicalAccessor implements PhysicalAccessor {
         }
         ByteBuffer zero = ByteBuffer.allocate( 1 );
         while ( zero.hasRemaining() ) {
-            this.mChannel.write( zero, targetSize - 1 );
+            if ( this.mChannel.write( zero, targetSize - 1 ) != 1 ) {
+                throw new IOException( "BLOCK allocation stalled." );
+            }
         }
+        this.mnMinimum = targetSize;
     }
 
     protected long alignUp( long value, long unit ) {
@@ -123,11 +150,13 @@ public class LocalFilePhysicalAccessor implements PhysicalAccessor {
 
     @Override
     public long getCommittedBytes() throws IOException {
+        this.verifyMedium();
         return this.mChannel.size();
     }
 
     @Override
     public int read( long position, ByteBuffer dst ) throws IOException {
+        this.verifyMedium();
         int length = this.trimLength( position, dst.remaining() );
         if ( length <= 0 ) {
             return 0;
@@ -138,6 +167,9 @@ public class LocalFilePhysicalAccessor implements PhysicalAccessor {
         while ( target.hasRemaining() ) {
             int read = this.mChannel.read( target, position + total );
             if ( read < 0 ) {
+                if ( position + total < this.mnMinimum ) {
+                    throw new IOException( "Unexpected BLOCK end of file." );
+                }
                 this.fillZero( target );
                 break;
             }
@@ -152,6 +184,7 @@ public class LocalFilePhysicalAccessor implements PhysicalAccessor {
 
     @Override
     public int write( long position, ByteBuffer src ) throws IOException {
+        this.verifyMedium();
         int length = this.trimLength( position, src.remaining() );
         if ( length <= 0 ) {
             return 0;
@@ -190,6 +223,7 @@ public class LocalFilePhysicalAccessor implements PhysicalAccessor {
 
     @Override
     public void flush() throws IOException {
+        this.verifyMedium();
         this.mChannel.force( true );
     }
 

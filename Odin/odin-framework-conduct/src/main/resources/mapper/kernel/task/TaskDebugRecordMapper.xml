@@ -3,10 +3,10 @@
 <mapper namespace="com.walnut.odin.task.mapper.TaskDebugRecordMapper">
     <insert id="insert">
         INSERT INTO odin_task_debug_record
-            (guid, project_guid, task_guid, instance_guid, task_name, task_type, operator_name, source_ref, result_provider, result_state)
+            (guid, project_guid, task_guid, instance_guid, task_name, task_type, operator_name, render_time, source_ref, result_provider, result_state)
         VALUES
             (#{guid}, #{context.debugProject}, #{entry.taskGuid}, #{entry.guid}, #{entry.taskName}, #{entry.taskType},
-             #{context.debugOperator}, #{context.debugSource}, #{context.resultProvider},
+             #{context.debugOperator}, #{context.renderTime}, #{context.debugSource}, #{context.resultProvider},
              <choose><when test="context.resultProvider != null">'PENDING'</when><otherwise>'NONE'</otherwise></choose>)
     </insert>
 
@@ -58,7 +58,7 @@
         WHERE dbg.instance_guid = #{instanceGuid}
     </select>
     <select id="findLaunchContexts" resultType="map">
-        SELECT instance_guid AS instanceGuid, source_ref AS sourceRef, result_provider AS resultProvider
+        SELECT instance_guid AS instanceGuid, render_time AS renderTime, source_ref AS sourceRef, result_provider AS resultProvider
         FROM odin_task_debug_record
         WHERE instance_guid IN
         <foreach collection="instanceGuids" item="guid" open="(" separator="," close=")">

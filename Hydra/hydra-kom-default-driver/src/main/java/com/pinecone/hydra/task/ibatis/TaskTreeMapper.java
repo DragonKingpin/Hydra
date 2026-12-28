@@ -1,5 +1,6 @@
 package com.pinecone.hydra.task.ibatis;
 
+import com.pinecone.hydra.system.ko.kom.lookup.ChildNameLookup;
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.framework.util.uoi.UOI;
 import com.pinecone.hydra.task.kom.digest.TaskTreeElementDigest;
@@ -18,7 +19,12 @@ import java.util.List;
 
 @Mapper
 @IbatisDataAccessObject
-public interface TaskTreeMapper extends TrieTreeManipulator, TaskTreeDigestManipulator {
+public interface TaskTreeMapper extends TrieTreeManipulator, TaskTreeDigestManipulator, ChildNameLookup {
+    @Override
+    List<GUID> lookupChildren( @Param("parent") GUID parent, @Param("name") String name,
+                               @Param("scope") ChildNameLookup.Scope scope );
+
+
     void insertRootNode(@Param("guid")  GUID guid, @Param("linkedType") LinkedType linkedType );
 
     @Override

@@ -1,5 +1,7 @@
 package com.pinecone.hydra.storage.volume;
 
+import com.pinecone.hydra.storage.file.fat.source.FileChunkLocationManipulator;
+import com.pinecone.hydra.storage.file.fat.io.VolumeSpaceAllocator;
 import com.pinecone.framework.system.prototype.Pinenut;
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.hydra.storage.file.fat.entity.FileChunkLocation;
@@ -30,6 +32,11 @@ import java.util.List;
 import java.util.Optional;
 
 public interface VolumeManager extends Pinenut {
+    default VolumeSpaceAllocator allocator(
+            FileChunkLocationManipulator locations ) {
+        throw new UnsupportedOperationException( "Shared allocation unavailable." );
+    }
+
     // TODO: Wire UOFS journal recovery to a VolumeManager-backed phase so OBJECT cleanup
     // and BLOCK_EXTENT readability checks can use a real FatChunkStore instead of metadata-only recovery.
     VolumeConfig getConfig();

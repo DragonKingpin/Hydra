@@ -1,5 +1,7 @@
 package com.pinecone.hydra.storage.file.entity;
 
+import com.pinecone.hydra.storage.StorageRoot;
+
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.framework.util.json.homotype.BeanJSONEncoder;
 import com.pinecone.hydra.storage.file.KOMFileSystem;
@@ -135,7 +137,14 @@ public class GenericFolder extends ArchElementNode implements Folder{
 
     @Override
     public ExternalSymbolic createExternalSymbolic( String name, String reparsedPoint ) {
+        return this.createExternalSymbolic( name, reparsedPoint, null );
+    }
+
+    @Override
+    public ExternalSymbolic createExternalSymbolic( String name, String reparsedPoint, String szConfig ) {
         ExternalSymbolic neo = new GenericExternalSymbolic( this.fileSystem );
+        StorageRoot.requireAbsolute( reparsedPoint, "externalFile.localFilePath" );
+        neo.setExtConfig( szConfig );
         neo.setName( name );
         neo.setReparsedPoint( reparsedPoint );
         neo.setTargetScheme( "FILE" );

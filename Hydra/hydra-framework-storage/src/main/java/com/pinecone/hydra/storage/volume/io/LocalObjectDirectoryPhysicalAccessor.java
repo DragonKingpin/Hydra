@@ -1,15 +1,21 @@
 package com.pinecone.hydra.storage.volume.io;
 
+import com.pinecone.hydra.storage.volume.medium.MediumIdentity;
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.hydra.storage.volume.VolumeConfig;
 import com.pinecone.hydra.storage.volume.core.VolumePhysicalType;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 
 public class LocalObjectDirectoryPhysicalAccessor implements PhysicalAccessor {
+    private final MediumIdentity mIdentity;
+    private volatile boolean mbClosed;
     protected final GUID         mGuid;
     protected final String       mName;
     protected final Path         mRootPath;
@@ -28,7 +34,17 @@ public class LocalObjectDirectoryPhysicalAccessor implements PhysicalAccessor {
         this.mRootPath = rootPath;
         this.mCapacity = capacity;
         this.mConfig   = config;
-        Files.createDirectories( this.mRootPath.resolve( this.mConfig.getTitanHomeDirectory() ) );
+        this.mIdentity = new MediumIdentity( rootPath, guid.toString(), VolumePhysicalType.OBJECT,
+                config.getTitanHomeDirectory() );
+        this.verifyMedium();
+    }
+
+    @Override
+    public void verifyMedium() throws IOException {
+        if ( this.mbClosed ) {
+            throw new IOException( "Physical accessor has been invalidated." );
+        }
+        this.mIdentity.verify( 0L );
     }
 
     @Override
@@ -57,24 +73,20 @@ public class LocalObjectDirectoryPhysicalAccessor implements PhysicalAccessor {
 
     @Override
     public long getCommittedBytes() throws IOException {
-        if ( !Files.exists( this.mRootPath ) ) {
-            return 0L;
-        }
-        try ( java.util.stream.Stream<Path> stream = Files.walk( this.mRootPath ) ) {
-            return stream
-                    .filter( Files::isRegularFile )
-                    .mapToLong( this::sizeOf )
-                    .sum();
-        }
-    }
-
-    protected long sizeOf( Path path ) {
-        try {
-            return Files.size( path );
-        }
-        catch ( IOException ignored ) {
-            return 0L;
-        }
+        this.verifyMedium();
+        final long[] usage = { 0L };
+        Files.walkFileTree( this.mRootPath, new SimpleFileVisitor<Path>() {
+            @Override
+            public FileVisitResult visitFile( Path path,
+                    BasicFileAttributes attributes ) {
+                if ( attributes.isRegularFile() && !path.normalize().equals( LocalObjectDirectoryPhysicalAccessor.this.mIdentity.marker() ) ) {
+                    usage[0] = Math.addExact( usage[0], attributes.size() );
+                }
+                return FileVisitResult.CONTINUE;
+            }
+        } );
+        this.verifyMedium();
+        return usage[0];
     }
 
     @Override
@@ -93,6 +105,7 @@ public class LocalObjectDirectoryPhysicalAccessor implements PhysicalAccessor {
 
     @Override
     public void close() {
+        this.mbClosed = true;
     }
 }
 

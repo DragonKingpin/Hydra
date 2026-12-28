@@ -1,5 +1,6 @@
 package com.pinecone.hydra.storage.file.external;
 
+import com.pinecone.hydra.system.ko.kom.lookup.ChildNameLookup;
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.framework.util.name.path.PathResolver;
 import com.pinecone.hydra.storage.file.source.ExternalSymbolicManipulator;
@@ -13,6 +14,12 @@ import java.util.List;
 
 public class TitanExternalSymbolicSelector extends ReparseLinkSelector implements ExternalSymbolicSelector {
     protected ExternalSymbolicManipulator mExternalSymbolicManipulator;
+
+    public TitanExternalSymbolicSelector( PathResolver resolver, ImperialTree tree, GUIDNameManipulator dir,
+            GUIDNameManipulator[] files, ExternalSymbolicManipulator symbolic, ChildNameLookup lookup ) {
+        super( resolver, tree, new GUIDNameManipulator[]{ dir }, files, lookup );
+        this.mExternalSymbolicManipulator = symbolic;
+    }
 
     public TitanExternalSymbolicSelector( MultiFolderPathSelector pathSelector ) {
         super( pathSelector );

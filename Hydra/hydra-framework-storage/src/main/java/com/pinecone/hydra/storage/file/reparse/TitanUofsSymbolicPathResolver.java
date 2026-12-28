@@ -1,5 +1,6 @@
 package com.pinecone.hydra.storage.file.reparse;
 
+import com.pinecone.hydra.system.ko.kom.lookup.ChildNameLookup;
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.framework.util.name.path.PathResolver;
 import com.pinecone.hydra.storage.file.entity.Symbolic;
@@ -12,6 +13,7 @@ import java.util.Set;
 import java.util.function.Function;
 
 public class TitanUofsSymbolicPathResolver implements UofsSymbolicPathResolver {
+    private ChildNameLookup mChildLookup = ChildNameLookup.UNSUPPORTED;
     protected PathResolver              mPathResolver;
     protected ImperialTree              mImperialTree;
     protected SymbolicManipulator       mSymbolicManipulator;
@@ -30,6 +32,13 @@ public class TitanUofsSymbolicPathResolver implements UofsSymbolicPathResolver {
         this.mSymbolicManipulator = symbolicManipulator;
         this.mszPathSeparator     = pathSeparator;
         this.mConfig              = config;
+    }
+
+    public TitanUofsSymbolicPathResolver( PathResolver pathResolver, ImperialTree imperialTree,
+            SymbolicManipulator symbolicManipulator, String pathSeparator, UofsSymbolicResolveConfig config,
+            ChildNameLookup lookup ) {
+        this( pathResolver, imperialTree, symbolicManipulator, pathSeparator, config );
+        this.mChildLookup = lookup;
     }
 
     @Override
@@ -103,7 +112,8 @@ public class TitanUofsSymbolicPathResolver implements UofsSymbolicPathResolver {
     }
 
     protected GUID findChildSymbolic( GUID parentGuid, String name ) {
-        List<GUID> childGuids = this.mImperialTree.fetchChildrenGuids(parentGuid);
+        List<GUID> childGuids = this.mChildLookup.candidates( this.mImperialTree, parentGuid, name,
+                ChildNameLookup.Scope.BRANCH );
         if ( childGuids == null ) {
             return null;
         }

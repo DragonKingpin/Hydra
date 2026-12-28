@@ -120,6 +120,12 @@
             error_message = #{errorMessage},
             message = #{message}
         WHERE guid = #{guid}
+        <choose>
+            <when test="status == 'CANCELED' or (status == 'RUNNING' and phase == 'CHECKING_DEPENDENCY')">
+                AND status = 'PREPARED'
+            </when>
+            <otherwise>AND status = 'RUNNING'</otherwise>
+        </choose>
     </update>
 
     <update id="updateDone">

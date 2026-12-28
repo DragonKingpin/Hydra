@@ -8,6 +8,27 @@ import com.walnut.odin.task.troll.LaunchFeature;
 import com.walnut.odin.task.TaskInstantiationScenario;
 
 public class TaskInstantaneousContext implements Pinenut {
+    /** Optional caller preparation, after round identity allocation and before publication to the scheduler. */
+    private transient java.util.function.Consumer<com.pinecone.hydra.task.kom.instance.InstanceEntry> mBeforeInsert;
+
+    public void onBeforeInsert( java.util.function.Consumer<com.pinecone.hydra.task.kom.instance.InstanceEntry> callback ) {
+        this.mBeforeInsert = callback;
+    }
+
+    public java.util.function.Consumer<com.pinecone.hydra.task.kom.instance.InstanceEntry> beforeInsert() {
+        return this.mBeforeInsert;
+    }
+
+    protected String mszRenderTime;
+
+    public String getRenderTime() {
+        return this.mszRenderTime;
+    }
+
+    public void setRenderTime( String value ) {
+        this.mszRenderTime = value;
+    }
+
 
     protected GUID                mTaskGuid;
     protected LocalDateTime       mExpectTime;

@@ -1,5 +1,71 @@
 {
   "Name"     : "KernelRedQueenLord",
   "MainClass": "com.acorn.redqueen.RedQueen",
-  "LifecycleWithPrimarySystem" : true
+  "LifecycleWithPrimarySystem" : false,
+
+  "metaDependent": {
+    "serviceDatabase"    : "MySQLKingHydranium",
+    "serviceInstrument"  : "MySQLKingHydranium",
+    "controlRPCDriver"   : "WolfQueen",
+    "processManager"     : "__SystemTaskManager__",
+  },
+
+  "serviceControl": {
+    "enableServiceRegiment": true,
+    "enableServiceRPC"     : true,
+    "primaryTransport"     : "grpc",
+
+    "detachedObservation": {
+      "enable"                      : true,
+      "graceMillis"                 : 30000,
+      "sweepMillis"                 : 3000,
+      "expireAsyncThreads"          : 2,
+      "startupRecoveryPageSize"     : 100,
+      "missingAfterReconnectPolicy" : "Offline",
+    },
+
+    // Enable only when this control plane exclusively owns the service registry.
+    "instanceReconciliation": {
+      "enable"                : true,
+      "exclusiveRegistry"     : true,
+      "scanIntervalMillis"    : 30000,
+      "minimumOnlineAgeMillis": 60000,
+      "missingGraceMillis"    : 30000,
+    },
+
+    "transports": [
+      {
+        "type"                         : "grpc",
+        "enable"                       : true,
+        "name"                         : "RedQueenGrpcServiceControlServer",
+        "host"                         : "0.0.0.0",
+        "port"                         : 5889,
+        "insecure"                     : true,
+        "handshakeTimeoutMillis"       : 0,
+        "keepAliveTimeSec"             : 20,
+        "keepAliveTimeoutSec"          : 10,
+        "enableHeartbeat"              : true,
+        "heartbeatIntervalMillis"      : 5000,
+        "maximumConnections"           : 2147483647,
+        "maxInboundMessageSize"        : 4194304,
+        "maxInboundMetadataSize"       : 8192,
+        "permitKeepAliveTimeSec"       : 15,
+        "permitKeepAliveWithoutCalls"  : true,
+      },
+      {
+        "type"   : "husky",
+        "enable" : true,
+        "driver" : "WolfQueen",
+        "grade"  : "fallback",
+      },
+    ],
+  },
+
+  "kernelConfig": {
+    "defaultHeartbeatIntervalMillis": 5000,
+    "defaultLeaseTimeoutMillis"    : 15000,
+    "leaseScanIntervalMillis"      : 5000,
+    "defaultZone"                  : "__DEFAULT__",
+    "defaultWeight"                : 100
+  },
 }

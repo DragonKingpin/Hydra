@@ -87,6 +87,7 @@ public class HttpClient5ClassicStreamingShuttleExchange implements ShuttleExchan
                 throw new ShuttleException( ShuttleErrorCode.InvalidRequest, "Unsupported shuttle method: " + request.getMethod() );
         }
         this.copyHeaders( request, ret );
+        ret.setConfig( ShuttleRequestTimeouts.resolve( this.config.getTimeout(), ret ) );
         this.setEntity( request, ret );
         return ret;
     }
@@ -109,7 +110,10 @@ public class HttpClient5ClassicStreamingShuttleExchange implements ShuttleExchan
         Set<String> blockedHeaders = this.blockedHeaders();
         for ( Map.Entry<String, String> entry : request.getHeaders().entrySet() ) {
             String name = entry.getKey();
-            if ( this.blank( name ) || blockedHeaders.contains( name.toLowerCase( Locale.ROOT ) ) ) {
+            // HttpClient owns message framing, including when a legacy policy forwards length.
+            if ( this.blank( name ) || "Content-Length".equalsIgnoreCase( name )
+                    || "Transfer-Encoding".equalsIgnoreCase( name )
+                    || blockedHeaders.contains( name.toLowerCase( Locale.ROOT ) ) ) {
                 continue;
             }
             httpRequest.setHeader( name, entry.getValue() );

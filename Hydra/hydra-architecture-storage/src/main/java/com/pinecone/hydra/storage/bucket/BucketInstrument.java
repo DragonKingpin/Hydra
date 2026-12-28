@@ -8,6 +8,15 @@ import java.util.List;
 public interface BucketInstrument extends Pinenut {
     void insert( Bucket bucket );
 
+    /** Reuse a retired name only after the previous generation has completely drained. */
+    Bucket create( Bucket bucket );
+
+    List<GenericBucket> listReady( int limit );
+
+    static Bucket accessible( Bucket bucket ) {
+        return bucket != null && "READY".equals( bucket.getStatus() ) ? bucket : null;
+    }
+
     void update( Bucket bucket );
 
     void updateVolume( GUID guid, GUID volumeGuid );

@@ -110,6 +110,7 @@
             operator_guid = #{operatorGuid},
             ext_config = #{extConfig}
         WHERE guid = #{guid}
+          AND status IN ('PREPARED', 'RUNNING', 'PAUSED')
     </update>
 
     <select id="get" resultMap="UofsTransferTaskMap">
@@ -139,12 +140,12 @@
             message = #{message},
             error_message = #{errorMessage}
         WHERE guid = #{guid}
+          AND status IN ('PREPARED', 'RUNNING', 'PAUSED')
     </update>
 
     <update id="updateProgress">
         UPDATE hydra_uofs_transfer_task
-        SET status = 'RUNNING',
-            phase = #{phase},
+        SET phase = #{phase},
             total_count = #{totalCount},
             done_count = #{doneCount},
             failed_count = #{failedCount},
@@ -155,6 +156,7 @@
             last_target_guid = #{lastTargetGuid},
             message = #{message}
         WHERE guid = #{guid}
+          AND status = 'RUNNING'
     </update>
 
     <update id="updateDone">
@@ -164,6 +166,7 @@
             result_snapshot = #{resultSnapshot},
             message = #{message}
         WHERE guid = #{guid}
+          AND status = 'RUNNING'
     </update>
 
     <delete id="delete">

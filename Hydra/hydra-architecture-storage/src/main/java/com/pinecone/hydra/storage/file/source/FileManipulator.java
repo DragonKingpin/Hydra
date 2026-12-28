@@ -27,6 +27,20 @@ public interface FileManipulator extends GUIDNameManipulator {
 
     void update( FileNode fileNode );
 
+    /** Detached files are invisible to the tree until the final edge is published. */
+    Long lockParent( GUID guid );
+
+    void insertDetachedNode( GUID guid, GUID bucketGuid, String type );
+
+    int publishNewFile( GUID guid, GUID parent, GUID bucket, String name );
+
+    int replaceFile( GUID guid, GUID parent, GUID bucket, String name, GUID previous,
+                     long length, long checksum, long crc32 );
+
+    boolean isDetached( GUID guid, GUID bucket );
+
+    List<GUID> abandonedFiles( GUID bucket, String prefix );
+
     void rename( GUID guid, String newName );
 
 }

@@ -12,6 +12,8 @@ import com.pinecone.framework.util.json.JSONObject;
 
 public class GrpcServerConfig extends JSONConfig implements PatriarchalConfig {
 
+    private static final long DEFAULT_PERMIT_KEEP_ALIVE_TIME_SECONDS = 15L;
+
     private final String  host;
     private final int     port;
     private final boolean enabled;
@@ -26,6 +28,7 @@ public class GrpcServerConfig extends JSONConfig implements PatriarchalConfig {
     private final int     maxInboundMessageSize;
     private final int     maxInboundMetadataSize;
 
+    private final long    permitKeepAliveTimeSeconds;
     private final boolean permitKeepAliveWithoutCalls;
 
     private final String       additionalGrpcServicesCheckMode;
@@ -67,7 +70,11 @@ public class GrpcServerConfig extends JSONConfig implements PatriarchalConfig {
         this.maxInboundMessageSize = this.optInt( "maxInboundMessageSize", 4 * 1024 * 1024 );
         this.maxInboundMetadataSize = this.optInt( "maxInboundMetadataSize", 8 * 1024 );
 
-        // 是否允许无调用时keepalive
+        // 客户端保活 PING 的最小间隔（秒）。显式设置 0 时沿用底层 gRPC 策略。
+        this.permitKeepAliveTimeSeconds = this.optLong( "permitKeepAliveTimeSec", DEFAULT_PERMIT_KEEP_ALIVE_TIME_SECONDS );
+        if ( this.permitKeepAliveTimeSeconds < 0 ) {
+            throw new IllegalArgumentException( "permitKeepAliveTimeSec must not be negative." );
+        }
         this.permitKeepAliveWithoutCalls = this.optBoolean( "permitKeepAliveWithoutCalls", true );
 
         // additionalGrpcServices — 反射注册的额外 gRPC 服务
@@ -143,6 +150,10 @@ public class GrpcServerConfig extends JSONConfig implements PatriarchalConfig {
 
     public int getMaxInboundMetadataSize() {
         return this.maxInboundMetadataSize;
+    }
+
+    public long getPermitKeepAliveTimeSeconds() {
+        return this.permitKeepAliveTimeSeconds;
     }
 
     public boolean isPermitKeepAliveWithoutCalls() {

@@ -1,5 +1,6 @@
 package com.pinecone.hydra.system.ko.kom;
 
+import com.pinecone.hydra.system.ko.kom.lookup.ChildNameLookup;
 import java.util.List;
 
 import com.pinecone.framework.util.id.GUID;
@@ -10,6 +11,11 @@ import com.pinecone.hydra.unit.imperium.ImperialTree;
 public class StandardPathSelector extends MultiFolderPathSelector implements PathSelector {
     public StandardPathSelector(PathResolver pathResolver, ImperialTree trieTree, GUIDNameManipulator dirMan, GUIDNameManipulator[] fileMans ) {
         super( pathResolver, trieTree, new GUIDNameManipulator[]{ dirMan }, fileMans );
+    }
+
+    public StandardPathSelector( PathResolver resolver, ImperialTree tree, GUIDNameManipulator directory,
+                                 GUIDNameManipulator[] files, ChildNameLookup lookup ) {
+        super( resolver, tree, new GUIDNameManipulator[]{ directory }, files, lookup );
     }
 
     public GUIDNameManipulator getDirManipulator() {

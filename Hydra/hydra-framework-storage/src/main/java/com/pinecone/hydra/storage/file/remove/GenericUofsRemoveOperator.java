@@ -48,12 +48,20 @@ public class GenericUofsRemoveOperator implements UofsRemoveOperator {
     public UofsRemoveReport remove( UofsRemoveRequest request, @Nullable UofsRemoveProgressListener listener ) {
         UofsRemovePlan plan = this.plan( request );
         long doneCount = 0L;
-        for ( String path : plan.getSourcePaths() ) {
-            long currentCount = this.estimatePathCount( path );
-            this.notifyProgress( listener, plan.getTotalCount(), doneCount, path, "Removing UOFS path." );
-            this.mFileSystem.remove( path, this.mVolumeManager );
-            doneCount += Math.max( currentCount, 1L );
-            this.notifyProgress( listener, plan.getTotalCount(), doneCount, path, "UOFS path removed." );
+        ParentPruning changes = new ParentPruning( this.mFileSystem, request.getPruneMode() );
+        try {
+            for ( String path : plan.getSourcePaths() ) {
+                long currentCount = this.estimatePathCount( path );
+                this.notifyProgress( listener, plan.getTotalCount(), doneCount, path, "Removing UOFS path." );
+                Runnable removed = changes.beforeUnlink( path );
+                this.mFileSystem.remove( path, this.mVolumeManager );
+                removed.run();
+                doneCount += Math.max( currentCount, 1L );
+                this.notifyProgress( listener, plan.getTotalCount(), doneCount, path, "UOFS path removed." );
+            }
+        }
+        finally {
+            changes.finish();
         }
         UofsRemoveReport report = new UofsRemoveReport();
         report.setTotalCount( plan.getTotalCount() );

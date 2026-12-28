@@ -16,6 +16,8 @@ public interface InstanceExecMapper {
 
     void insert( InstanceExec instanceExec );
 
+    InstanceExec queryByGuid( @Param( "guid" ) GUID guid );
+
     InstanceExec queryByInstanceGuid( @Param( "instanceGuid" ) GUID instanceGuid );
 
     List<InstanceExec> fetchByInstanceGuid( @Param( "instanceGuid" ) GUID instanceGuid );

@@ -1,5 +1,9 @@
 package com.pinecone.hydra.storage.file.fat.io;
 
+import com.pinecone.hydra.storage.volume.medium.MediumIdentity;
+import com.pinecone.hydra.storage.volume.object.ObjectVolume;
+import java.nio.file.LinkOption;
+import com.pinecone.hydra.storage.volume.UniformVolumeManager;
 import com.pinecone.hydra.storage.file.fat.entity.FileChunkLocation;
 import com.pinecone.hydra.storage.file.fat.entity.FileChunkLocationType;
 import com.pinecone.hydra.storage.volume.VolumeManager;
@@ -10,7 +14,6 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
@@ -33,7 +36,11 @@ public class TitanFatChunkStore implements FatChunkStore {
     public int write( FileChunkLocation location, long offsetInChunk, ByteBuffer source ) throws IOException {
         if ( this.resolveLocationType( location ) == FileChunkLocationType.VOLUME_DIRECT_OBJECT ) {
             int written = this.writeObject( location, offsetInChunk, source );
-            this.mVolumeManager.refreshVolumeUsage( location.getVolumeGuid() );
+            if ( !( this.mVolumeManager instanceof UniformVolumeManager )
+                    || !( (UniformVolumeManager) this.mVolumeManager ).accountsDirect(
+                            this.mVolumeManager.loadVolume( location.getVolumeGuid() ) ) ) {
+                this.mVolumeManager.refreshVolumeUsage( location.getVolumeGuid() );
+            }
             return written;
         }
         int written = 0;
@@ -88,14 +95,14 @@ public class TitanFatChunkStore implements FatChunkStore {
 
     protected int writeObject( FileChunkLocation location, long offsetInChunk, ByteBuffer source ) throws IOException {
         Path path = this.resolveObjectPath( location );
-        Path parent = path.getParent();
-        if ( parent != null ) {
-            Files.createDirectories( parent );
-        }
+        Volume volume = this.mVolumeManager.loadVolume( location.getVolumeGuid() );
+        Path home = Paths.get( volume.getObjectRoot(), this.mVolumeManager.getConfig().getTitanHomeDirectory() );
+        MediumIdentity.requireDirectories( home.normalize(), path.getParent(), true );
         int written = 0;
         long position = location.getObjectOffset() + offsetInChunk;
         try ( FileChannel channel = FileChannel.open(
                 path,
+                LinkOption.NOFOLLOW_LINKS,
                 StandardOpenOption.CREATE,
                 StandardOpenOption.READ,
                 StandardOpenOption.WRITE
@@ -108,6 +115,7 @@ public class TitanFatChunkStore implements FatChunkStore {
                 written += n;
             }
         }
+        this.mVolumeManager.loadVolume( location.getVolumeGuid() );
         return written;
     }
 
@@ -120,7 +128,7 @@ public class TitanFatChunkStore implements FatChunkStore {
         Path path = this.resolveObjectPath( location );
         long remaining = length;
         long copied = 0L;
-        try ( FileChannel channel = FileChannel.open( path, StandardOpenOption.READ ) ) {
+        try ( FileChannel channel = FileChannel.open( path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS ) ) {
             long position = location.getObjectOffset() + offsetInChunk;
             while ( remaining > 0L ) {
                 int step = (int) Math.min( DEFAULT_BUFFER_SIZE, remaining );
@@ -145,7 +153,7 @@ public class TitanFatChunkStore implements FatChunkStore {
         if ( volume.getObjectRoot() == null || volume.getObjectRoot().isBlank() ) {
             throw new IOException( "Direct object volume has no object root: " + volume.getGuid() );
         }
-        return Paths.get( volume.getObjectRoot() ).resolve( location.getObjectKey() );
+        return ( (ObjectVolume) volume ).resolveObjectPath( location.getObjectKey() );
     }
 }
 

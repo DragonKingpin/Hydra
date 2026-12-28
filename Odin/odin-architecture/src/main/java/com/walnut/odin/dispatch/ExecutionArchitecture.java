@@ -11,7 +11,9 @@ public enum ExecutionArchitecture {
     SPARK_JAR,
     HIVE_SQL,
     MYSQL_SQL,
-    PY_DATA_PROC_PACKAGE;
+    PY_DATA_PROC_PACKAGE,
+    HIVE2MYSQL_GENERIC,
+    MYSQL2HIVE_GENERIC;
 
     public static ExecutionArchitecture fromName( String szName ) {
         if ( szName == null ) {

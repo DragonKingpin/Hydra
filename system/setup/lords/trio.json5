@@ -1,0 +1,40 @@
+{
+  "Name"     : "Trio",
+  "MainClass": "com.trio.intel.Trio",
+  "Enable"   : true,
+  "LifecycleWithPrimarySystem" : false,
+
+  "agency" : {
+    "class": "com.trio.intel.agency.FoxIntelligenceAgency",
+
+    "central-intel-push-topic": "central_intel_push_topic",
+
+    "consumer": {
+      "node-consumer-group": "trio-agency-master",
+      "group-policy": "configured"
+    },
+
+    "metadataService": {
+      "enable": true,
+      "radio-route-api": {
+        "enable": true,
+        "base-path": "/api/trio/metadata/radio",
+        "cache-control-seconds": 5
+      }
+    },
+
+    "radioNodeManagement": {
+      "enable": true,
+      "redqueen": {
+        "host": "http://127.0.0.1:5082",
+        "service-registry-base-path": "/api/redqueen/service-registry",
+        "service-identity-base-path": "/api/redqueen/service",
+        "timeout-millis": 5000,
+        "service-guid-cache-millis": 5000
+      },
+      "radio-service": {
+        "path": "/infra/trio/intel/radio"
+      }
+    }
+  }
+}

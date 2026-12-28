@@ -18,6 +18,14 @@ public interface PhysicalAccessor extends Pinenut {
 
     long getCommittedBytes() throws IOException;
 
+    /** Revalidate an already opened medium. Non-local providers own their own checks. */
+    default void verifyMedium() throws IOException {
+    }
+
+    default void provisionThick() throws IOException {
+        throw new IOException( "This accessor cannot provision BLOCK storage." );
+    }
+
     int read( long position, ByteBuffer dst ) throws IOException;
 
     int write( long position, ByteBuffer src ) throws IOException;

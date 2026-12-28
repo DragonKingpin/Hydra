@@ -18,6 +18,7 @@ import com.pinecone.hydra.storage.file.fat.service.ChunkSlice;
 import com.pinecone.hydra.storage.file.query.FileChildPage;
 import com.pinecone.hydra.storage.file.query.FileChildQuery;
 import com.pinecone.hydra.storage.file.source.FileMasterManipulator;
+import com.pinecone.hydra.storage.file.remove.ParentPruneMode;
 import com.pinecone.hydra.storage.file.transmit.channel.UFileChannel;
 import com.pinecone.hydra.storage.file.transmit.channel.UFileOpenOption;
 import com.pinecone.hydra.storage.volume.VolumeManager;
@@ -26,10 +27,20 @@ import com.pinecone.hydra.unit.imperium.entity.EntityNode;
 import com.pinecone.hydra.unit.imperium.entity.ReparseLinkNode;
 import com.pinecone.hydra.unit.imperium.entity.TreeNode;
 
+import com.pinecone.hydra.storage.file.mutation.FileMutationObserver;
 import java.io.IOException;
 import java.util.List;
+import java.util.function.BiConsumer;
 
 public interface KOMFileSystem extends ReparseKOMTree {
+    default FileMutationObserver mutations() {
+        return FileMutationObserver.DISABLED;
+    }
+
+    default void registerMutationObserver( FileMutationObserver observer ) {
+        throw new UnsupportedOperationException( "File mutation observation unavailable." );
+    }
+
     FileSystemConfig  KernelFileSystemConfig = new KernelFileSystemConfig();
 
     BucketInstrument bucketInstrument();
@@ -125,6 +136,10 @@ public interface KOMFileSystem extends ReparseKOMTree {
 
     ElementNode affirmFolderElement( String path );
 
+    default Folder affirmPublicationParent( String path, GUID bucket, BiConsumer<String, Folder> created ) {
+        throw new UnsupportedOperationException( "Deferred publication is not available." );
+    }
+
     @Override
     void newHardLink    ( GUID sourceGuid, GUID targetGuid );
 
@@ -144,6 +159,17 @@ public interface KOMFileSystem extends ReparseKOMTree {
     Object querySelector                  ( String szSelector );
 
     ElementNode queryElement(String path);
+
+    void removeRegularFile( String path, GUID expected, VolumeManager volumes );
+
+    default void removeRegularFile( String path, GUID expected, VolumeManager volumes, ParentPruneMode mode ) {
+        if ( mode != ParentPruneMode.KEEP ) {
+            throw new UnsupportedOperationException( "Conditional parent removal is unavailable." );
+        }
+        this.removeRegularFile( path, expected, volumes );
+    }
+
+    void invalidateFilePath( String path, GUID guid );
 
     @Override
     void remove(String path);
@@ -232,7 +258,7 @@ public interface KOMFileSystem extends ReparseKOMTree {
     UFileChannel open(
             String path,
             UFileOpenOption option,
-            com.pinecone.hydra.storage.volume.VolumeManager volumeManager
+            VolumeManager volumeManager
     ) throws IOException;
 
     default UFileChannel open( FileNode fileNode, UFileOpenOption option ) throws IOException {
@@ -242,7 +268,7 @@ public interface KOMFileSystem extends ReparseKOMTree {
     UFileChannel open(
             FileNode fileNode,
             UFileOpenOption option,
-            com.pinecone.hydra.storage.volume.VolumeManager volumeManager
+            VolumeManager volumeManager
     ) throws IOException;
 
     FileMasterManipulator  getFileMasterManipulator();

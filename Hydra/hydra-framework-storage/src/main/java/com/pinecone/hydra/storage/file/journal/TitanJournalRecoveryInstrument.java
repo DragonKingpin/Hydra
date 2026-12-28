@@ -1,204 +1,106 @@
 package com.pinecone.hydra.storage.file.journal;
 
-import com.pinecone.framework.util.Debug;
-import com.pinecone.hydra.storage.file.entity.FileNode;
+import com.pinecone.framework.util.id.GUID;
+import com.pinecone.hydra.storage.file.KOMFileSystem;
 import com.pinecone.hydra.storage.file.fat.FatChunkInstrument;
-import com.pinecone.hydra.storage.file.fat.entity.FileChunkLocationType;
-import com.pinecone.hydra.storage.file.fat.entity.GenericFileChunkLocation;
 import com.pinecone.hydra.storage.file.fat.io.FatChunkStore;
+import com.pinecone.hydra.storage.file.journal.recovery.JournalHandoff;
+import com.pinecone.hydra.storage.file.journal.recovery.JournalHandoff.Owner;
+import com.pinecone.hydra.storage.file.journal.recovery.JournalReplay;
 import com.pinecone.hydra.storage.file.journal.source.JournalItemManipulator;
 import com.pinecone.hydra.storage.file.journal.source.JournalManipulator;
 import com.pinecone.hydra.storage.file.source.FileManipulator;
+import com.pinecone.hydra.storage.file.source.FileMasterManipulator;
+import com.pinecone.hydra.storage.volume.VolumeManager;
+import com.pinecone.ulf.util.guid.GUIDs;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.util.Collections;
-import java.util.List;
+import java.util.logging.Logger;
 
+/** Recovery is exclusive to storage boot. A client attaching to UOFS cannot infer writer death. */
 public class TitanJournalRecoveryInstrument implements JournalRecoveryInstrument {
-    protected final JournalInstrument       mJournalInstrument;
-    protected final JournalManipulator      mJournalManipulator;
-    protected final JournalItemManipulator  mJournalItemManipulator;
-    protected final FatChunkInstrument      mFatChunkInstrument;
-    protected final FatChunkStore           mFatChunkStore;
-    protected final FileManipulator         mFileManipulator;
-    protected final JournalPayloadParser    mPayloadParser = new JournalPayloadParser();
+    private static final Logger LOG = Logger.getLogger( TitanJournalRecoveryInstrument.class.getName() );
+    private final JournalInstrument mStandalone;
+    private final FileMasterManipulator mStore;
+    private final JournalReplay mReplay;
 
     public TitanJournalRecoveryInstrument( JournalInstrument journalInstrument ) {
-        this( journalInstrument, null, null, null, null, null );
+        this.mStandalone = journalInstrument;
+        this.mStore = null;
+        this.mReplay = null;
     }
 
-    public TitanJournalRecoveryInstrument(
-            JournalInstrument journalInstrument,
-            JournalManipulator journalManipulator,
-            JournalItemManipulator journalItemManipulator,
-            FatChunkInstrument fatChunkInstrument,
-            FatChunkStore fatChunkStore,
-            FileManipulator fileManipulator
-    ) {
-        this.mJournalInstrument = journalInstrument;
-        this.mJournalManipulator = journalManipulator;
-        this.mJournalItemManipulator = journalItemManipulator;
-        this.mFatChunkInstrument = fatChunkInstrument;
-        this.mFatChunkStore = fatChunkStore;
-        this.mFileManipulator = fileManipulator;
+    /** Kept for clients without the transactional owner tables and volume service. */
+    public TitanJournalRecoveryInstrument( JournalInstrument journalInstrument, JournalManipulator journals,
+            JournalItemManipulator items, FatChunkInstrument fat, FatChunkStore chunks, FileManipulator files ) {
+        this( journalInstrument );
+    }
+
+    public TitanJournalRecoveryInstrument( KOMFileSystem fs, VolumeManager volumes ) {
+        this.mStandalone = null;
+        this.mStore = fs.getFileMasterManipulator();
+        this.mReplay = new JournalReplay( fs, volumes );
     }
 
     @Override
     public void recover() {
-        for ( Journal journal : this.mJournalInstrument.listRecoverable() ) {
-            Debug.trace( "uofs journal recoverable", journal.getGuid(), journal.getJournalType(), journal.getJournalStatus() );
-            this.recover( journal );
-        }
-    }
-
-    protected void recover( Journal journal ) {
-        if ( this.mJournalManipulator == null || this.mJournalItemManipulator == null ) {
-            return;
-        }
-        if ( journal.getJournalStatus() == JournalStatus.PREPARED ) {
-            this.mJournalManipulator.updateStatus( journal.getGuid(), JournalStatus.ABORTED, "Auto recovery aborted prepared journal" );
-            return;
-        }
-        if ( journal.getJournalStatus() == JournalStatus.WRITING ) {
-            this.rollbackWriting( journal );
-            return;
-        }
-        if ( journal.getJournalStatus() == JournalStatus.COMMITTING ) {
-            this.rollForwardCommitting( journal );
-        }
-    }
-
-    protected void rollbackWriting( Journal journal ) {
-        List<GenericJournalItem> items = this.mJournalItemManipulator.listByJournalGuid( journal.getGuid() );
-        Collections.reverse( items );
-        for ( GenericJournalItem item : items ) {
-            if ( item.getItemStatus() != JournalItemStatus.APPLIED ) {
-                continue;
+        if ( this.mStore == null ) {
+            if ( !this.mStandalone.listRecoverable().isEmpty() ) {
+                LOG.warning( "Pending UOFS journals deferred to storage host." );
             }
-            try {
-                this.rollbackItem( item );
-            }
-            catch ( Exception e ) {
-                Debug.trace( "uofs journal rollback item failed", journal.getGuid(), item.getGuid(), item.getItemType(), e.getMessage() );
-                this.mJournalManipulator.updateStatus( journal.getGuid(), JournalStatus.FAILED, e.getMessage() );
+            return;
+        }
+        long last = this.mStore.compositionTransaction( tx -> tx.first(
+                "SELECT COALESCE(MAX(id),0) FROM hydra_uofs_journal", r -> r.getLong( 1 ) ) );
+        long cursor = 0;
+        while ( cursor < last ) {
+            long after = cursor;
+            var ids = this.mStore.compositionTransaction( tx -> tx.list(
+                    "SELECT guid FROM hydra_uofs_journal WHERE journal_status IN ('PREPARED','WRITING','COMMITTING') "
+                    + "AND id>? AND id<=? AND journal_type<>'COMPOSE' ORDER BY id LIMIT 64",
+                    r -> GUIDs.GUID128( r.getString( 1 ) ), after, last ) );
+            if ( ids.isEmpty() ) {
                 return;
             }
-        }
-        this.mJournalManipulator.updateStatus( journal.getGuid(), JournalStatus.ABORTED, "Auto recovery rolled back writing journal" );
-    }
-
-    protected void rollbackItem( GenericJournalItem item ) throws IOException {
-        if ( item.getItemType() == JournalItemType.OBJECT ) {
-            if ( this.mFatChunkStore == null ) {
-                Debug.trace( "uofs journal rollback object skipped without chunk store", item.getObjectKey() );
-                return;
-            }
-            this.mFatChunkStore.delete( this.toLocation( item, FileChunkLocationType.VOLUME_DIRECT_OBJECT ) );
-            return;
-        }
-        if ( item.getItemType() == JournalItemType.LOCATION ) {
-            if ( this.mFatChunkInstrument == null ) {
-                return;
-            }
-            this.mFatChunkInstrument.deleteLocation( item.getLocationGuid() );
-            return;
-        }
-        if ( item.getItemType() == JournalItemType.CHUNK ) {
-            if ( this.mFatChunkInstrument == null ) {
-                return;
-            }
-            this.mFatChunkInstrument.deleteChunk( item.getChunkGuid() );
-            return;
-        }
-        if ( item.getItemType() == JournalItemType.FILE_NODE ) {
-            this.applyFileNodePayload( item.getFileGuid(), item.getOldPayload() );
-            return;
-        }
-        if ( item.getItemType() == JournalItemType.VOLUME_EXTENT ) {
-            Debug.trace( "uofs journal rollback skip block extent", item.getVolumeGuid(), item.getVolumeOffset(), item.getLengthBytes() );
-        }
-    }
-
-    protected void rollForwardCommitting( Journal journal ) {
-        List<GenericJournalItem> items = this.mJournalItemManipulator.listByJournalGuid( journal.getGuid() );
-        for ( GenericJournalItem item : items ) {
-            try {
-                this.rollForwardItem( item );
-            }
-            catch ( Exception e ) {
-                Debug.trace( "uofs journal roll-forward item failed", journal.getGuid(), item.getGuid(), item.getItemType(), e.getMessage() );
-                this.mJournalManipulator.updateStatus( journal.getGuid(), JournalStatus.FAILED, e.getMessage() );
-                return;
+            for ( GUID id : ids ) {
+                Journal journal = this.mStore.getJournalManipulator().get( id );
+                this.recover( journal );
+                cursor = journal.getId();
             }
         }
-        this.mJournalManipulator.commit( journal.getGuid() );
     }
 
-    protected void rollForwardItem( GenericJournalItem item ) throws IOException {
-        if ( item.getItemType() == JournalItemType.OBJECT ) {
-            this.checkReadable( this.toLocation( item, FileChunkLocationType.VOLUME_DIRECT_OBJECT ) );
-            return;
+    private void recover( Journal journal ) {
+        try {
+            Owner owner = this.mStore.compositionTransaction( tx -> {
+                Owner current = JournalHandoff.owner( tx, journal );
+                JournalHandoff.requireSettled( tx, journal.getFileGuid() );
+                if ( journal.getJournalStatus() != JournalStatus.COMMITTING
+                        && (current == Owner.RECLAIM || current == Owner.SEGMENT) ) {
+                    JournalHandoff.hold( tx, journal, current );
+                }
+                return current;
+            } );
+            if ( owner == Owner.CONFLICT ) {
+                throw new IllegalStateException( "Conflicting file ownership." );
+            }
+            if ( journal.getJournalStatus() == JournalStatus.COMMITTING ) {
+                if ( journal.getJournalType() == JournalType.DELETE && owner == Owner.LIVE ) {
+                    throw new IllegalStateException( "File still linked after interrupted data removal." );
+                }
+                this.mReplay.verifyCommit( journal );
+            }
+            else if ( owner == Owner.LIVE || owner == Owner.MISSING ) {
+                this.mReplay.rollback( journal, owner );
+            }
         }
-        if ( item.getItemType() == JournalItemType.VOLUME_EXTENT ) {
-            this.checkReadable( this.toLocation( item, FileChunkLocationType.VOLUME_BLOCK_EXTENT ) );
-            return;
+        catch ( RuntimeException | IOException failure ) {
+            // Keep the phase actionable on restart. Never turn a failed attempt into a terminal receipt.
+            this.mStore.compositionTransaction( tx -> tx.update(
+                    "UPDATE hydra_uofs_journal SET error_message=? WHERE guid=? AND journal_status=?",
+                    "Storage recovery blocked: " + failure.getClass().getSimpleName(),
+                    journal.getGuid(), journal.getJournalStatus().name() ) );
+            throw new IllegalStateException( "Unresolved storage journal: " + journal.getGuid(), failure );
         }
-        if ( item.getItemType() == JournalItemType.CHUNK && this.mFatChunkInstrument != null && !this.mFatChunkInstrument.existsChunk( item.getChunkGuid() ) ) {
-            Debug.trace( "uofs journal missing chunk during roll-forward", item.getChunkGuid() );
-            return;
-        }
-        if ( item.getItemType() == JournalItemType.LOCATION && this.mFatChunkInstrument != null && !this.mFatChunkInstrument.existsLocation( item.getLocationGuid() ) ) {
-            Debug.trace( "uofs journal missing location during roll-forward", item.getLocationGuid() );
-            return;
-        }
-        if ( item.getItemType() == JournalItemType.FILE_NODE ) {
-            this.applyFileNodePayload( item.getFileGuid(), item.getNewPayload() );
-        }
-    }
-
-    protected void checkReadable( GenericFileChunkLocation location ) throws IOException {
-        if ( this.mFatChunkStore == null ) {
-            Debug.trace( "uofs journal readable check skipped without chunk store", location.getGuid(), location.getLocationType() );
-            return;
-        }
-        if ( location.getLengthBytes() <= 0L ) {
-            return;
-        }
-        ByteArrayOutputStream outputStream = new ByteArrayOutputStream( 1 );
-        long read = this.mFatChunkStore.read( location, 0L, 1L, outputStream );
-        if ( read != 1L ) {
-            throw new IOException( "Journal recovery cannot read chunk data: " + location.getGuid() );
-        }
-    }
-
-    protected GenericFileChunkLocation toLocation( GenericJournalItem item, FileChunkLocationType locationType ) {
-        GenericFileChunkLocation location = new GenericFileChunkLocation();
-        location.setGuid( item.getLocationGuid() == null ? item.getTargetGuid() : item.getLocationGuid() );
-        location.setChunkGuid( item.getChunkGuid() );
-        location.setVolumeGuid( item.getVolumeGuid() );
-        location.setLocationType( locationType );
-        location.setObjectKey( item.getObjectKey() );
-        location.setObjectOffset( 0L );
-        location.setVolumeOffset( item.getVolumeOffset() );
-        location.setLengthBytes( item.getLengthBytes() );
-        return location;
-    }
-
-    protected void applyFileNodePayload( com.pinecone.framework.util.id.GUID fileGuid, String payload ) {
-        if ( fileGuid == null || payload == null || this.mFileManipulator == null ) {
-            return;
-        }
-        FileNode fileNode = this.mFileManipulator.getFileNodeByGuid( fileGuid );
-        if ( fileNode == null ) {
-            Debug.trace( "uofs journal file node missing during recovery", fileGuid );
-            return;
-        }
-        fileNode.setDefinitionSize( this.mPayloadParser.longValue( payload, "definitionSize", fileNode.getDefinitionSize() ) );
-        fileNode.setLogicSize( this.mPayloadParser.longValue( payload, "logicSize", fileNode.getLogicSize() ) );
-        fileNode.setPhysicalSize( this.mPayloadParser.longValue( payload, "physicalSize", fileNode.getPhysicalSize() ) );
-        fileNode.setChecksum( this.mPayloadParser.longValue( payload, "checksum", fileNode.getChecksum() ) );
-        fileNode.setCrc32Xor( this.mPayloadParser.longValue( payload, "crc32Xor", fileNode.getCrc32Xor() ) );
-        this.mFileManipulator.update( fileNode );
     }
 }

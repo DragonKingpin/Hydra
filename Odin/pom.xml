@@ -18,6 +18,9 @@
         <module>odin-architecture</module>
         <module>odin-framework-specific</module>
         <module>odin-framework-atlas</module>
+        <module>odin-runtime-grpc-protocol</module>
+        <module>odin-runtime-client-husky-control</module>
+        <module>odin-runtime-client-grpc-control</module>
         <module>odin-framework-runtime</module>
         <module>odin-framework-formation</module>
         <module>odin-runtime-husky-control</module>

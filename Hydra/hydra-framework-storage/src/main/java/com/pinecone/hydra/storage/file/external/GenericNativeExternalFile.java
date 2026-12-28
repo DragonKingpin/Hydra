@@ -8,6 +8,11 @@ public class GenericNativeExternalFile extends ArchNativeExternalFileObject impl
         super( file );
     }
 
+    public GenericNativeExternalFile( File file, ResolvedStorageContext context ) {
+        super( file );
+        this.mContext = context;
+    }
+
     @Override
     public Number size() {
         return this.mNativeFile.length();

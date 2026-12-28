@@ -1,5 +1,6 @@
 package com.pinecone.hydra.task.kom;
 
+import com.pinecone.hydra.system.ko.kom.lookup.ChildNameLookup;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -90,7 +91,8 @@ public class UniformTaskInstrument extends ArchReparseKOMTree implements TaskIns
         this.folderManipulators          = new ArrayList<>( List.of( this.taskNamespaceManipulator, this.appNodeManipulator) );
         this.fileManipulators            = new ArrayList<>( List.of( this.appNodeManipulator, this.taskNodeManipulator) );
         this.pathSelector                = new MultiFolderPathSelector(
-                this.pathResolver, this.imperialTree, this.folderManipulators.toArray( new GUIDNameManipulator[]{} ), this.fileManipulators.toArray( new GUIDNameManipulator[]{} )
+                this.pathResolver, this.imperialTree, this.folderManipulators.toArray( new GUIDNameManipulator[]{} ), this.fileManipulators.toArray( new GUIDNameManipulator[]{} ),
+                ChildNameLookup.from( treeMasterManipulator )
         );
         this.mReparseKOM                 = new GenericReparseKOMTreeAddition( this );
         this.instanceInstrument          = new KernelInstanceInstrument( this, this.taskMasterManipulator.getInstanceNodeManipulator() );
@@ -289,7 +291,8 @@ public class UniformTaskInstrument extends ArchReparseKOMTree implements TaskIns
         }
         try {
             return this.getPath( guid );
-        } catch ( RuntimeException exception ) {
+        }
+        catch ( RuntimeException exception ) {
             return null;
         }
     }
@@ -300,7 +303,8 @@ public class UniformTaskInstrument extends ArchReparseKOMTree implements TaskIns
         }
         try {
             return this.querySystemKernelObjectPath( guid );
-        } catch ( RuntimeException exception ) {
+        }
+        catch ( RuntimeException exception ) {
             return null;
         }
     }

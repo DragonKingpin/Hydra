@@ -18,6 +18,8 @@ import com.pinecone.hydra.volume.ibatis.VolumeMapper;
 import com.pinecone.hydra.volume.ibatis.VolumeMountMapper;
 import com.pinecone.hydra.volume.ibatis.VolumePhysicalMapper;
 import com.pinecone.hydra.volume.ibatis.VolumePhysicalSupportTraitMapper;
+import com.pinecone.framework.util.id.GUID;
+import com.pinecone.slime.jelly.source.ibatis.IbatisClient;
 import org.springframework.stereotype.Component;
 
 import javax.annotation.Resource;
@@ -52,6 +54,47 @@ public class VolumeMasterManipulatorImpl implements VolumeMasterManipulator {
     @Resource
     @Structure( type = VolumeFreeIntentMapper.class )
     VolumeFreeIntentManipulator freeIntentManipulator;
+
+    private IbatisClient mClient;
+
+    public VolumeMasterManipulatorImpl( KOIMappingDriver driver, IbatisClient client ) {
+        this( driver );
+        this.mClient = client;
+    }
+
+    @Override
+    public void retireVolume( GUID guid ) {
+        this.mClient.transaction().required( scope -> {
+            VolumeMapper mapper = scope.mapper( VolumeMapper.class );
+            String status = mapper.lockVolume( guid );
+            if ( "DELETED".equals( status ) ) {
+                return null;
+            }
+            if ( status == null || mapper.retireVolume( guid ) != 1 ) {
+                throw new IllegalStateException( "Logical volume is missing or still referenced: " + guid );
+            }
+            scope.mapper( VolumeExtentMapper.class ).removeByParentGuid( guid );
+            mapper.abortPendingFreeIntents( guid );
+            mapper.recordRetirement( guid, null, "VOLUME_DELETED" );
+            return null;
+        } );
+    }
+
+    @Override
+    public void retirePhysical( GUID guid ) {
+        this.mClient.transaction().required( scope -> {
+            VolumeMapper mapper = scope.mapper( VolumeMapper.class );
+            String status = mapper.lockPhysical( guid );
+            if ( !"DELETED".equals( status ) ) {
+                if ( status == null || mapper.retirePhysical( guid ) != 1 ) {
+                    throw new IllegalStateException( "Physical volume is missing or still referenced: " + guid );
+                }
+                mapper.recordRetirement( null, guid, "PHYSICAL_DELETED" );
+            }
+            mapper.retireSupportTrait( guid );
+            return null;
+        } );
+    }
 
     public VolumeMasterManipulatorImpl() {
 

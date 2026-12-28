@@ -60,7 +60,7 @@
             probe_status = #{probeStatus},
             last_probe_time = #{lastProbeTime},
             status = #{status}
-        WHERE guid = #{guid}
+        WHERE guid = #{guid} AND status != 'DELETED'
     </update>
 
     <select id="get" resultMap="VolumePhysicalSupportTraitMap">

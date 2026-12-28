@@ -1,5 +1,7 @@
 package com.pinecone.hydra.storage.file.external;
 
+import com.pinecone.hydra.storage.file.mutation.FileMutationObserver;
+
 import java.io.File;
 import java.net.URI;
 import java.time.Instant;
@@ -12,6 +14,20 @@ import com.pinecone.hydra.storage.file.entity.ArchElementNode;
 
 public abstract class ArchNativeExternalFileObject extends ArchElementNode implements ExternalFileObject {
     protected File      mNativeFile;
+    protected ResolvedStorageContext mContext;
+
+    @Override
+    public ResolvedStorageContext storageContext() {
+        return this.mContext;
+    }
+
+    public static FileMutationObserver.Mutation changing( ExternalFileObject file ) {
+        ResolvedStorageContext context = file.storageContext();
+        if ( context == null ) {
+            return FileMutationObserver.NONE;
+        }
+        return context.mFileSystem.mutations().beforeMutation( file );
+    }
 
     public ArchNativeExternalFileObject( File file ) {
         this.mNativeFile  = file;
@@ -46,7 +62,9 @@ public abstract class ArchNativeExternalFileObject extends ArchElementNode imple
 
     @Override
     public boolean delete() {
-        return this.mNativeFile.delete();
+        try ( FileMutationObserver.Mutation ignored = changing( this ) ) {
+            return this.mNativeFile.delete();
+        }
     }
 
     @Override

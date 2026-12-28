@@ -1,5 +1,6 @@
 package com.pinecone.hydra.file.ibatis;
 
+import com.pinecone.hydra.system.ko.kom.lookup.ChildNameLookup;
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.framework.util.uoi.UOI;
 import com.pinecone.hydra.storage.bucket.BucketNodeManipulator;
@@ -19,7 +20,12 @@ import java.util.List;
 
 @Mapper
 @IbatisDataAccessObject
-public interface FileTreeMapper extends TrieTreeManipulator, BucketNodeManipulator, FileChildManipulator {
+public interface FileTreeMapper extends TrieTreeManipulator, BucketNodeManipulator, FileChildManipulator, ChildNameLookup {
+    @Override
+    List<GUID> lookupChildren( @Param("parent") GUID parent, @Param("name") String name,
+                               @Param("scope") ChildNameLookup.Scope scope );
+
+
     void insertRootNode(@Param("guid")  GUID guid, @Param("linkedType") LinkedType linkedType );
 
     @Override

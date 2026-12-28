@@ -8,6 +8,11 @@ import java.util.List;
 public interface JournalInstrument extends Instrument {
     Journal begin( JournalType type, GUID fileGuid, String path );
 
+    /** Optional durable before image for operation types which change live data. */
+    default Journal begin( JournalType type, GUID fileGuid, String path, String before ) {
+        return this.begin( type, fileGuid, path );
+    }
+
     void markWriting( GUID journalGuid );
 
     void markCommitting( GUID journalGuid );

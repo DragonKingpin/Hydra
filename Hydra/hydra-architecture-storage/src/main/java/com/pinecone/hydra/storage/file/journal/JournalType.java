@@ -4,5 +4,6 @@ public enum JournalType {
     CREATE,
     OVERWRITE,
     APPEND,
-    DELETE
+    DELETE,
+    COMPOSE
 }

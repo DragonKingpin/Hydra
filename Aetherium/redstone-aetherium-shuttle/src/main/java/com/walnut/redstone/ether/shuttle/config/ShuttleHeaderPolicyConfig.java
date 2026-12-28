@@ -14,7 +14,7 @@ public class ShuttleHeaderPolicyConfig implements Pinenut {
     protected boolean forwardCookie;
     protected boolean forwardRange = true;
     protected boolean forwardContentType = true;
-    protected boolean forwardContentLength = true;
+    protected boolean forwardContentLength = false;
     protected List<String> blockedHeaders = new ArrayList<>();
 
     public boolean isForwardHost() {

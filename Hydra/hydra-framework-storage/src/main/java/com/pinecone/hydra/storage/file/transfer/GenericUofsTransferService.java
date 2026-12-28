@@ -2,7 +2,9 @@ package com.pinecone.hydra.storage.file.transfer;
 
 import com.pinecone.framework.system.Nullable;
 import com.pinecone.framework.util.id.GUID;
+import com.pinecone.hydra.storage.bucket.Bucket;
 import com.pinecone.hydra.storage.file.KOMFileSystem;
+import com.pinecone.hydra.storage.file.UofsPublication;
 import com.pinecone.hydra.storage.file.entity.ElementNode;
 import com.pinecone.hydra.storage.file.entity.ExternalSymbolic;
 import com.pinecone.hydra.storage.file.entity.FileNode;
@@ -22,15 +24,18 @@ import com.pinecone.hydra.storage.volume.VolumeManager;
 import com.pinecone.ulf.util.guid.GUIDs;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.locks.Lock;
 
 public class GenericUofsTransferService implements UofsTransferService {
+    private final Lock mPublication = UofsPublication.namespace().writeLock();
     protected static final int            BATCH_LIMIT = 500;
     protected final KOMFileSystem         mFileSystem;
     protected final VolumeManager         mVolumeManager;
@@ -74,6 +79,10 @@ public class GenericUofsTransferService implements UofsTransferService {
             List<UofsTransferRootPlan> rootPlans = this.resolveRootPlans( normalized );
             plan.setRootPlans( rootPlans );
             this.validateMoveTargetBoundary( normalized, rootPlans );
+            if ( rootPlans.stream().anyMatch( root -> this.isFolderSourceType( root.getSourceType() )
+                    && root.getConflictAction() == UofsTransferConflictAction.OVERWRITE ) ) {
+                plan.addWarning( "Directory overwrite only replaces matching entries. Unrelated children are retained." );
+            }
             this.inspectMovePlan( plan, normalized, rootPlans );
             if ( !plan.isExecutable() ) {
                 return plan;
@@ -113,10 +122,39 @@ public class GenericUofsTransferService implements UofsTransferService {
         List<GenericUofsTransferItem> items = new ArrayList<>();
         UofsTransferPlan plan = this.plan( normalized );
         if ( plan.isExecutable() ) {
-            this.ensureTransferTargetDirectories( normalized );
-            items = normalized.getOperation() == UofsTransferOperation.MOVE
-                    ? this.newMoveItems( taskGuid, normalized )
-                    : this.scanItems( taskGuid, normalized );
+            try {
+                this.mPublication.lock();
+                try {
+                    this.ensureTransferTargetDirectories( normalized );
+                }
+                finally {
+                    this.mPublication.unlock();
+                }
+                if ( normalized.getOperation() == UofsTransferOperation.MOVE ) {
+                    items = this.newMoveItems( taskGuid, normalized, plan.getRootPlans() );
+                }
+                else {
+                    items = this.scanItems( taskGuid, normalized, plan.getRootPlans() );
+                }
+                int rootIndex = -1;
+                boolean overwrite = false;
+                for ( GenericUofsTransferItem item : items ) {
+                    if ( item.getDepth() == 0 ) {
+                        UofsTransferRootPlan root = plan.getRootPlans().get( ++rootIndex );
+                        overwrite = root.getConflictAction() == UofsTransferConflictAction.OVERWRITE;
+                        if ( item.getSourceType() != root.getSourceType()
+                                || !this.isExternalCleanupSource( item.getSourceType() )
+                                && !Objects.equals( root.getSourceGuid(), item.getSourceGuid() ) ) {
+                            throw new IOException( "Transfer root changed after planning." );
+                        }
+                    }
+                    ( (TransferEntry) item ).capture( this.mFileSystem, overwrite );
+                }
+            }
+            catch ( IOException e ) {
+                plan.addBlocker( e.getMessage() );
+                items.clear();
+            }
         }
         GenericUofsTransferTask task = this.newTask( taskGuid, normalized, plan, items );
         this.mTaskManipulator.insert( task );
@@ -124,16 +162,17 @@ public class GenericUofsTransferService implements UofsTransferService {
             this.mItemManipulator.insertBatch( items );
         }
         if ( !plan.isExecutable() ) {
-            this.mTaskManipulator.updateStatus( taskGuid, UofsTransferStatus.FAILED.name(), UofsTransferPhase.FAILED.name(), "Transfer plan is blocked.", null );
             return this.getTask( taskGuid );
         }
+        final UofsTransferItemTrackingMode tracking = normalized.getItemTrackingMode();
+        final UofsTransferSourceCleanupPolicy cleanup = normalized.getSourceCleanupPolicy();
+        final List<GenericUofsTransferItem> transferItems = items;
         if ( normalized.getOperation() == UofsTransferOperation.MOVE ) {
-            final List<GenericUofsTransferItem> transferItems = items;
             if ( this.isMetadataMoveTask( transferItems ) ) {
                 this.mExecutor.submit( () -> this.runMetadataMoveTask(
                         taskGuid,
                         transferItems,
-                        normalized.getItemTrackingMode(),
+                        tracking,
                         progressListener
                 ) );
             }
@@ -141,18 +180,14 @@ public class GenericUofsTransferService implements UofsTransferService {
                 this.mExecutor.submit( () -> this.runDoubleTransactionMoveTask(
                         taskGuid,
                         transferItems,
-                        normalized.getItemTrackingMode(),
-                        normalized.getSourceCleanupPolicy(),
+                        tracking,
+                        cleanup,
                         progressListener
                 ) );
             }
         }
-        else if ( this.isItemLedgerMode( normalized ) ) {
-            this.mExecutor.submit( () -> this.runItemLedgerTask( taskGuid, progressListener ) );
-        }
         else {
-            final List<GenericUofsTransferItem> transferItems = items;
-            this.mExecutor.submit( () -> this.runTaskOnly( taskGuid, transferItems, progressListener ) );
+            this.mExecutor.submit( () -> this.runCopyTask( taskGuid, transferItems, tracking, progressListener ) );
         }
         return this.getTask( taskGuid );
     }
@@ -190,13 +225,14 @@ public class GenericUofsTransferService implements UofsTransferService {
 
     @Override
     public void cancel( GUID taskGuid ) {
-        this.mTaskManipulator.updateStatus(
-                taskGuid,
-                UofsTransferStatus.CANCELED.name(),
-                UofsTransferPhase.CANCELED.name(),
-                "Transfer task canceled by operator.",
-                null
-        );
+        this.mPublication.lock();
+        try {
+            this.mTaskManipulator.updateStatus( taskGuid, UofsTransferStatus.CANCELED.name(),
+                    UofsTransferPhase.CANCELED.name(), "Transfer task canceled by operator.", null );
+        }
+        finally {
+            this.mPublication.unlock();
+        }
     }
 
     @Override
@@ -209,142 +245,29 @@ public class GenericUofsTransferService implements UofsTransferService {
         this.mTaskManipulator.delete( taskGuid );
     }
 
-    protected void runItemLedgerTask( GUID taskGuid, @Nullable UofsTransferProgressListener progressListener ) {
+    private void runCopyTask( GUID taskGuid, List<GenericUofsTransferItem> items,
+                              UofsTransferItemTrackingMode tracking, @Nullable UofsTransferProgressListener listener ) {
+        TransferRunStats stats = new TransferRunStats( items.size(), this.sumTotalBytes( items ) );
+        boolean ledger = tracking == UofsTransferItemTrackingMode.ITEM_LEDGER;
         try {
-            this.mTaskManipulator.updateStatus( taskGuid, UofsTransferStatus.RUNNING.name(), UofsTransferPhase.COPYING_DATA.name(), "Transfer started.", null );
-            List<? extends UofsTransferItem> items = this.mItemManipulator.listByTaskGuid( taskGuid, null, 0, Integer.MAX_VALUE );
-            this.prepareOverwriteTargets( items );
-            long doneCount = 0L;
-            long failedCount = 0L;
-            long doneBytes = 0L;
-            long totalCount = items.size();
-            long totalBytes = this.sumTotalBytes( items );
-            for ( UofsTransferItem item : items ) {
-                try {
-                    this.ensureTaskNotCanceled( taskGuid );
-                    this.executeItem( item, taskGuid, totalCount, doneCount, failedCount, totalBytes, doneBytes, true, progressListener );
-                    doneCount++;
-                    doneBytes += item.getTotalBytes();
-                    this.ensureTaskNotCanceled( taskGuid );
-                    this.updateTaskProgress( taskGuid, item, totalCount, doneCount, failedCount, totalBytes, doneBytes, "Transfer item copied.", progressListener );
-                }
-                catch ( UofsTransferCanceledException e ) {
-                    this.finishCanceledTask( taskGuid, UofsTransferItemTrackingMode.ITEM_LEDGER, totalCount, doneCount, failedCount, totalBytes, doneBytes, progressListener );
-                    return;
-                }
-                catch ( RuntimeException | IOException e ) {
-                    failedCount++;
-                    this.mItemManipulator.updateStatus(
-                            item.getGuid(),
-                            UofsTransferItemStatus.FAILED.name(),
-                            UofsTransferPhase.FAILED.name(),
-                            "Transfer item failed.",
-                            e.getMessage()
-                    );
-                    this.mTaskManipulator.updateStatus(
-                            taskGuid,
-                            UofsTransferStatus.FAILED.name(),
-                            UofsTransferPhase.FAILED.name(),
-                            "Transfer task failed.",
-                            e.getMessage()
-                    );
-                    return;
-                }
-            }
-            boolean itemGcDone = this.gcTransferItems( taskGuid );
-            this.mTaskManipulator.updateDone(
-                    taskGuid,
-                    this.snapshotResult( UofsTransferItemTrackingMode.ITEM_LEDGER, "DONE", totalCount, doneCount, failedCount, totalBytes, doneBytes, itemGcDone ),
-                    "Transfer task done."
-            );
-            this.notifyProgress(
-                    progressListener,
-                    taskGuid,
-                    null,
-                    UofsTransferPhase.DONE,
-                    totalCount,
-                    doneCount,
-                    failedCount,
-                    totalBytes,
-                    doneBytes,
-                    "Transfer task done."
-            );
+            this.mTaskManipulator.updateStatus( taskGuid, UofsTransferStatus.RUNNING.name(),
+                    UofsTransferPhase.COPYING_DATA.name(), "Transfer started.", null );
+            this.copyTransferItems( taskGuid, items, stats, ledger, listener );
+            this.ensureTaskNotCanceled( taskGuid );
+            boolean cleared = !ledger || this.gcTransferItems( taskGuid );
+            this.mTaskManipulator.updateDone( taskGuid, this.snapshotResult( tracking, "DONE", stats.getTotalCount(),
+                    stats.getDoneCount(), stats.getFailedCount(), stats.getTotalBytes(), stats.getDoneBytes(), cleared ),
+                    "Transfer task done." );
+            this.notifyProgress( listener, taskGuid, null, UofsTransferPhase.DONE, stats.getTotalCount(),
+                    stats.getDoneCount(), stats.getFailedCount(), stats.getTotalBytes(), stats.getDoneBytes(), "Transfer task done." );
         }
-        catch ( RuntimeException e ) {
-            this.mTaskManipulator.updateStatus(
-                    taskGuid,
-                    UofsTransferStatus.FAILED.name(),
-                    UofsTransferPhase.FAILED.name(),
-                    "Transfer task failed.",
-                    e.getMessage()
-            );
+        catch ( UofsTransferCanceledException canceled ) {
+            this.finishCanceledTask( taskGuid, tracking, stats.getTotalCount(), stats.getDoneCount(), stats.getFailedCount(),
+                    stats.getTotalBytes(), stats.getDoneBytes(), listener );
         }
-    }
-
-    protected void runTaskOnly(
-            GUID taskGuid,
-            List<GenericUofsTransferItem> items,
-            @Nullable UofsTransferProgressListener progressListener
-    ) {
-        try {
-            this.mTaskManipulator.updateStatus( taskGuid, UofsTransferStatus.RUNNING.name(), UofsTransferPhase.COPYING_DATA.name(), "Transfer started.", null );
-            this.prepareOverwriteTargets( items );
-            long doneCount = 0L;
-            long failedCount = 0L;
-            long doneBytes = 0L;
-            long totalCount = items.size();
-            long totalBytes = this.sumTotalBytes( items );
-            for ( UofsTransferItem item : items ) {
-                try {
-                    this.ensureTaskNotCanceled( taskGuid );
-                    this.executeItem( item, taskGuid, totalCount, doneCount, failedCount, totalBytes, doneBytes, false, progressListener );
-                    doneCount++;
-                    doneBytes += item.getTotalBytes();
-                    this.ensureTaskNotCanceled( taskGuid );
-                    this.updateTaskProgress( taskGuid, item, totalCount, doneCount, failedCount, totalBytes, doneBytes, "Transfer item copied.", progressListener );
-                }
-                catch ( UofsTransferCanceledException e ) {
-                    this.finishCanceledTask( taskGuid, UofsTransferItemTrackingMode.TASK_ONLY, totalCount, doneCount, failedCount, totalBytes, doneBytes, progressListener );
-                    return;
-                }
-                catch ( RuntimeException | IOException e ) {
-                    failedCount++;
-                    this.mTaskManipulator.updateStatus(
-                            taskGuid,
-                            UofsTransferStatus.FAILED.name(),
-                            UofsTransferPhase.FAILED.name(),
-                            "Transfer task failed.",
-                            e.getMessage()
-                    );
-                    return;
-                }
-            }
-            this.mTaskManipulator.updateDone(
-                    taskGuid,
-                    this.snapshotResult( UofsTransferItemTrackingMode.TASK_ONLY, "DONE", totalCount, doneCount, failedCount, totalBytes, doneBytes, true ),
-                    "Transfer task done."
-            );
-            this.notifyProgress(
-                    progressListener,
-                    taskGuid,
-                    null,
-                    UofsTransferPhase.DONE,
-                    totalCount,
-                    doneCount,
-                    failedCount,
-                    totalBytes,
-                    doneBytes,
-                    "Transfer task done."
-            );
-        }
-        catch ( RuntimeException e ) {
-            this.mTaskManipulator.updateStatus(
-                    taskGuid,
-                    UofsTransferStatus.FAILED.name(),
-                    UofsTransferPhase.FAILED.name(),
-                    "Transfer task failed.",
-                    e.getMessage()
-            );
+        catch ( RuntimeException | IOException failure ) {
+            this.mTaskManipulator.updateStatus( taskGuid, UofsTransferStatus.FAILED.name(), UofsTransferPhase.FAILED.name(),
+                    "Transfer task failed.", failure.getMessage() );
         }
     }
 
@@ -380,12 +303,24 @@ public class GenericUofsTransferService implements UofsTransferService {
                             "Moving metadata."
                     );
                 }
-                this.prepareOverwriteTarget( item );
-                this.mFileSystem.relocateNode(
-                        item.getSourceGuid(),
-                        item.getTargetParentGuid(),
-                        this.fileName( item.getTargetPath() )
-                );
+                this.mPublication.lock();
+                try {
+                    this.ensureTaskNotCanceled( taskGuid );
+                    TransferEntry entry = (TransferEntry) item;
+                    entry.source( this.mFileSystem, false );
+                    entry.previous( this.mFileSystem );
+                    ElementNode parent = this.mFileSystem.queryElement( this.parentPath( item.getTargetPath() ) );
+                    if ( parent == null || !item.getTargetParentGuid().equals( parent.getGuid() ) ) {
+                        throw new IOException( "Metadata move target parent changed." );
+                    }
+                    this.mFileSystem.relocateNode( item.getSourceGuid(), item.getTargetParentGuid(), this.fileName( item.getTargetPath() ) );
+                }
+                catch ( IOException e ) {
+                    throw new IllegalStateException( e.getMessage(), e );
+                }
+                finally {
+                    this.mPublication.unlock();
+                }
                 this.mTaskManipulator.updateStatus(
                         taskGuid,
                         UofsTransferStatus.RUNNING.name(),
@@ -467,7 +402,6 @@ public class GenericUofsTransferService implements UofsTransferService {
                     "Move copy transaction started.",
                     null
             );
-            this.prepareOverwriteTargets( items );
             this.copyTransferItems( taskGuid, items, stats, itemLedgerMode, progressListener );
             this.ensureTaskNotCanceled( taskGuid );
             this.mTaskManipulator.updateStatus(
@@ -599,7 +533,7 @@ public class GenericUofsTransferService implements UofsTransferService {
                         stats.getFailedCount(),
                         stats.getTotalBytes(),
                         stats.getDoneBytes(),
-                        "Move copy item copied.",
+                        "Transfer item copied.",
                         progressListener
                 );
             }
@@ -608,12 +542,14 @@ public class GenericUofsTransferService implements UofsTransferService {
             }
             catch ( RuntimeException | IOException e ) {
                 stats.addFailed();
+                this.updateTaskProgress( taskGuid, item, stats.getTotalCount(), stats.getDoneCount(), stats.getFailedCount(),
+                        stats.getTotalBytes(), stats.getDoneBytes(), "Transfer item failed.", progressListener );
                 if ( itemLedgerMode ) {
                     this.mItemManipulator.updateStatus(
                             item.getGuid(),
                             UofsTransferItemStatus.FAILED.name(),
                             UofsTransferPhase.FAILED.name(),
-                            "Move copy item failed.",
+                            "Transfer item failed.",
                             e.getMessage()
                     );
                 }
@@ -642,7 +578,19 @@ public class GenericUofsTransferService implements UofsTransferService {
             @Nullable UofsTransferProgressListener progressListener
     ) throws IOException {
         if ( item.getSourceType() == UofsTransferSourceType.UOFS_FOLDER || item.getSourceType() == UofsTransferSourceType.NATIVE_EXTERNAL_FOLDER ) {
-            ElementNode folder = this.mFileSystem.affirmFolderElement( item.getTargetPath() );
+            TransferEntry entry = (TransferEntry) item;
+            ElementNode folder;
+            this.mPublication.lock();
+            try {
+                entry.source( this.mFileSystem, false );
+                entry.previous( this.mFileSystem );
+                this.ensureTaskNotCanceled( taskGuid );
+                folder = this.mFileSystem.affirmFolderElement( item.getTargetPath() );
+                entry.published( folder, null );
+            }
+            finally {
+                this.mPublication.unlock();
+            }
             this.ensureTaskNotCanceled( taskGuid );
             if ( itemLedgerMode ) {
                 this.mItemManipulator.updateDone( item.getGuid(), folder.getGuid(), "Folder metadata created." );
@@ -667,58 +615,56 @@ public class GenericUofsTransferService implements UofsTransferService {
             boolean itemLedgerMode,
             @Nullable UofsTransferProgressListener progressListener
     ) throws IOException {
-        ByteBuffer buffer = ByteBuffer.allocate( 1024 * 1024 );
-        long itemDoneBytes = 0L;
-        try ( UFileChannel sourceChannel = this.mFileSystem.open( item.getSourcePath(), UFileOpenOption.READ, this.mVolumeManager );
-              UFileChannel targetChannel = this.mFileSystem.open( item.getTargetPath(), UFileOpenOption.CREATE_OVERWRITE, this.mVolumeManager ) ) {
-            while ( true ) {
+        TransferEntry entry = (TransferEntry) item;
+        Bucket bucket = this.mFileSystem.bucketInstrument().get( item.getTargetBucketGuid() );
+        if ( bucket == null ) {
+            throw new IOException( "Transfer target bucket is missing." );
+        }
+        long size = item.getTotalBytes();
+        entry.source( this.mFileSystem, false );
+        String path = item.getTargetPath().substring( 1 );
+        try ( UofsPublication stage = new UofsPublication( this.mFileSystem, this.mVolumeManager, bucket, path ) ) {
+            byte[] digest;
+            try ( UFileChannel source = this.mFileSystem.open( item.getSourcePath(), UFileOpenOption.READ, this.mVolumeManager );
+                  UFileChannel target = stage.open() ) {
                 this.ensureTaskNotCanceled( taskGuid );
-                buffer.clear();
-                int read = sourceChannel.read( buffer );
-                if ( read < 0 ) {
-                    break;
+                TransferStream stream = new TransferStream( source, bytes -> {
+                    this.ensureTaskNotCanceled( taskGuid );
+                    if ( itemLedgerMode ) {
+                        this.mItemManipulator.updateProgress( item.getGuid(), UofsTransferPhase.COPYING_DATA.name(), bytes, "Copying file data." );
+                    }
+                    this.updateTaskProgress( taskGuid, item, totalCount, doneCount, failedCount,
+                            totalBytes, doneBytes + bytes, "Copying file data.", progressListener );
+                } );
+                if ( target.write( stream, size ) != size || target.size() != size ) {
+                    throw new IOException( "Incomplete transfer write." );
                 }
-                if ( read == 0 ) {
-                    break;
-                }
-                buffer.flip();
-                while ( buffer.hasRemaining() ) {
-                    int written = targetChannel.write( buffer );
-                    itemDoneBytes += written;
-                }
-                if ( itemLedgerMode ) {
-                    this.mItemManipulator.updateProgress( item.getGuid(), UofsTransferPhase.COPYING_DATA.name(), itemDoneBytes, "Copying file data." );
-                }
+                digest = stream.finish( size );
+                target.commit();
+            }
+            this.ensureTaskNotCanceled( taskGuid );
+            try ( UFileChannel staged = stage.openStagedRead() ) {
+                TransferStream.verify( staged, size, digest );
+            }
+            this.mPublication.lock();
+            try {
                 this.ensureTaskNotCanceled( taskGuid );
-                this.updateTaskProgress(
-                        taskGuid,
-                        item,
-                        totalCount,
-                        doneCount,
-                        failedCount,
-                        totalBytes,
-                        doneBytes + itemDoneBytes,
-                        "Copying file data.",
-                        progressListener
-                );
+                entry.source( this.mFileSystem, false );
+                stage.publish( entry.previous( this.mFileSystem ) );
+                entry.published( this.mFileSystem.queryElement( path ), digest );
+            }
+            finally {
+                this.mPublication.unlock();
             }
         }
-        GUID targetGuid = null;
-        ElementNode targetNode = this.mFileSystem.queryElement( item.getTargetPath() );
-        if ( targetNode != null ) {
-            targetGuid = targetNode.getGuid();
-        }
         if ( itemLedgerMode ) {
-            this.mItemManipulator.updateDone( item.getGuid(), targetGuid, "File copied." );
+            this.mItemManipulator.updateDone( item.getGuid(), item.getTargetGuid(), "File copied." );
         }
     }
 
     protected void ensureTaskNotCanceled( GUID taskGuid ) {
         UofsTransferTask task = this.mTaskManipulator.get( taskGuid );
-        if ( task == null ) {
-            return;
-        }
-        if ( task.getStatus() == UofsTransferStatus.CANCELED ) {
+        if ( task == null || task.getStatus() == UofsTransferStatus.CANCELED ) {
             throw new UofsTransferCanceledException();
         }
     }
@@ -782,6 +728,19 @@ public class GenericUofsTransferService implements UofsTransferService {
         for ( UofsTransferItem item : items ) {
             this.ensureTaskNotCanceled( taskGuid );
             this.verifyTransferItem( item );
+            TransferEntry entry = (TransferEntry) item;
+            try {
+                entry.source( this.mFileSystem, true );
+                entry.checkPublished( this.mFileSystem );
+                if ( entry.digest() != null ) {
+                    try ( UFileChannel verified = this.mFileSystem.open( item.getTargetPath(), UFileOpenOption.READ, this.mVolumeManager ) ) {
+                        TransferStream.verify( verified, item.getTotalBytes(), entry.digest() );
+                    }
+                }
+            }
+            catch ( IOException ex ) {
+                throw new MoveVerifyException( ex.getMessage() );
+            }
             this.notifyProgress(
                     progressListener,
                     taskGuid,
@@ -824,78 +783,53 @@ public class GenericUofsTransferService implements UofsTransferService {
     }
 
     protected void validateMoveTargetBoundary( UofsTransferRequest request, List<UofsTransferRootPlan> rootPlans ) {
-        if ( request.getOperation() != UofsTransferOperation.MOVE ) {
-            return;
-        }
-        for ( UofsTransferRootPlan rootPlan : rootPlans ) {
-            String sourcePath = this.normalizePath( rootPlan.getSourcePath() );
-            if ( "/".equals( sourcePath ) ) {
-                throw new IllegalArgumentException( "UOFS move source should not be root path." );
+        for ( UofsTransferRootPlan root : rootPlans ) {
+            String source = root.getSourcePath();
+            String target = root.getFinalTargetPath();
+            if ( request.getOperation() == UofsTransferOperation.MOVE
+                    && ( "/".equals( source ) || source.indexOf( '/', 1 ) < 0 ) ) {
+                throw new IllegalArgumentException( "Cannot move a bucket root." );
             }
-            String effectiveTargetPath = this.normalizePath( rootPlan.getFinalTargetPath() );
-            if ( effectiveTargetPath.equals( sourcePath ) ) {
-                throw new IllegalArgumentException( "UOFS move target should not be source itself or under source: " + effectiveTargetPath );
+            for ( UofsTransferRootPlan other : rootPlans ) {
+                String path = other.getSourcePath();
+                if ( target.equals( path ) || this.isPathAncestorOf( path, target ) || this.isPathAncestorOf( target, path ) ) {
+                    throw new IllegalArgumentException( "Overlapping transfer paths: " + target );
+                }
             }
-            if ( effectiveTargetPath.startsWith( sourcePath + "/" ) ) {
-                throw new IllegalArgumentException( "UOFS move target should not be source itself or under source: " + effectiveTargetPath );
+            try {
+                Path from = TransferEntry.external( this.mFileSystem.queryElement( source ) );
+                Path to = TransferEntry.external( this.mFileSystem.queryElement( target ) );
+                if ( from != null && to != null && ( from.startsWith( to ) || to.startsWith( from ) ) ) {
+                    throw new IllegalArgumentException( "Overlapping transfer mounts." );
+                }
+            }
+            catch ( IOException e ) {
+                throw new IllegalArgumentException( "Cannot resolve transfer mounts.", e );
             }
         }
     }
 
-    protected void cleanMoveSource( UofsTransferItem rootItem, UofsTransferSourceCleanupPolicy sourceCleanupPolicy ) {
-        try {
-            this.ensureMoveSourceCleanupAllowed( rootItem, sourceCleanupPolicy );
-            this.mFileSystem.remove( rootItem.getSourcePath(), this.mVolumeManager );
-            ElementNode sourceNode = this.mFileSystem.queryElement( rootItem.getSourcePath() );
-            if ( sourceNode == null || this.isMissingExternalFile( sourceNode ) ) {
-                return;
-            }
-            if ( rootItem.getSourceGuid() == null || rootItem.getSourceGuid().equals( sourceNode.getGuid() ) ) {
-                throw new MoveCleanupException( "UOFS move source still exists after cleanup: " + rootItem.getSourcePath() );
-            }
-        }
-        catch ( MoveCleanupException e ) {
-            throw e;
-        }
-        catch ( RuntimeException e ) {
-            throw new MoveCleanupException( e.getMessage(), e );
-        }
-    }
-
-    protected void cleanMoveSources( List<GenericUofsTransferItem> items, UofsTransferSourceCleanupPolicy sourceCleanupPolicy ) {
-        for ( UofsTransferItem item : this.rootItems( items ) ) {
-            this.cleanMoveSource( item, sourceCleanupPolicy );
-        }
-    }
-
-    protected List<UofsTransferItem> rootItems( List<? extends UofsTransferItem> items ) {
-        List<UofsTransferItem> ret = new ArrayList<>();
+    private void cleanMoveSources( List<GenericUofsTransferItem> items, UofsTransferSourceCleanupPolicy policy ) {
         for ( UofsTransferItem item : items ) {
-            if ( item.getDepth() == 0 ) {
-                ret.add( item );
+            this.ensureMoveSourceCleanupAllowed( item, policy );
+        }
+        // The scan is preorder. Remove only the verified children, then the exact empty directory.
+        for ( int index = items.size() - 1; index >= 0; --index ) {
+            TransferEntry entry = (TransferEntry) items.get( index );
+            this.mPublication.lock();
+            try {
+                this.ensureTaskNotCanceled( entry.getTaskGuid() );
+                entry.unlink( this.mFileSystem, this.mVolumeManager );
             }
-        }
-        return ret;
-    }
-
-    protected void prepareOverwriteTargets( List<? extends UofsTransferItem> items ) {
-        for ( UofsTransferItem item : this.rootItems( items ) ) {
-            this.prepareOverwriteTarget( item );
-        }
-    }
-
-    protected void prepareOverwriteTarget( UofsTransferItem item ) {
-        ElementNode target = this.mFileSystem.queryElement( item.getTargetPath() );
-        if ( target == null || this.isMissingExternalFile( target ) ) {
-            return;
-        }
-        if ( item.getSourceGuid() != null && item.getSourceGuid().equals( target.getGuid() ) ) {
-            throw new IllegalArgumentException( "UOFS transfer overwrite target should not be source itself: " + item.getTargetPath() );
-        }
-        this.mFileSystem.remove( item.getTargetPath(), this.mVolumeManager );
-        ElementNode existing = this.mFileSystem.queryElement( item.getTargetPath() );
-        if ( existing != null && !this.isMissingExternalFile( existing ) ) {
-            throw new IllegalStateException( "UOFS transfer overwrite target still exists after cleanup: " + item.getTargetPath() );
+            catch ( UofsTransferCanceledException canceled ) {
+                throw canceled;
+            }
+            catch ( IOException | RuntimeException failure ) {
+                throw new MoveCleanupException( failure.getMessage(), failure );
+            }
+            finally {
+                this.mPublication.unlock();
+            }
         }
     }
 
@@ -992,6 +926,9 @@ public class GenericUofsTransferService implements UofsTransferService {
     }
 
     protected MetadataMoveTarget resolveMetadataMoveTarget( FileTreeNode source, UofsTransferRootPlan rootPlan ) {
+        if ( rootPlan.getConflictAction() == UofsTransferConflictAction.OVERWRITE ) {
+            return null; // A replacement must pass the same staged publication barrier as COPY.
+        }
         UofsTransferSourceType sourceType = this.sourceType( source );
         if ( sourceType != UofsTransferSourceType.UOFS_FILE && sourceType != UofsTransferSourceType.UOFS_FOLDER ) {
             return null;
@@ -1274,7 +1211,7 @@ public class GenericUofsTransferService implements UofsTransferService {
             GUID targetBucketGuid,
             int depth
     ) {
-        GenericUofsTransferItem item = new GenericUofsTransferItem();
+        GenericUofsTransferItem item = new TransferEntry();
         item.setGuid( this.newTaskGuid() );
         item.setTaskGuid( taskGuid );
         item.setItemIndex( itemIndex );
@@ -1324,7 +1261,14 @@ public class GenericUofsTransferService implements UofsTransferService {
         task.setLinkPolicy( request.getLinkPolicy() );
         task.setTotalCount( items.size() );
         task.setTotalBytes( this.sumTotalBytes( items ) );
-        task.setMessage( "Transfer task prepared." );
+        String message;
+        if ( plan.isExecutable() ) {
+            message = "Transfer task prepared.";
+        }
+        else {
+            message = "Transfer plan is blocked.";
+        }
+        task.setMessage( message );
         task.setPlanSnapshot( this.snapshotPlan( plan ) );
         task.setOperatorGuid( request.getOperatorGuid() );
         task.setExtConfig( request.getExtConfig() );

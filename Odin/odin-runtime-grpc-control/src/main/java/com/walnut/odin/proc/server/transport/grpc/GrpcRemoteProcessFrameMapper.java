@@ -86,10 +86,16 @@ public class GrpcRemoteProcessFrameMapper implements Pinenut {
         result.setSignal( signal == null ? ProcSignal.SIGTERM.name() : signal.name() );
         result.setReason( szReason );
         result.setTransport( "grpc" );
-        result.setAccepted( source != null && source.getSuccess() );
-        result.setSchedulerClosed( source != null && source.getSuccess() );
-        result.setPhysicalClosed( source != null && source.getSuccess() );
-        result.setOperatorActionRequired( source == null || !source.getSuccess() );
+        boolean bAccepted = source != null && source.getSuccess();
+        // Legacy peers may omit runtime metadata. An explicit live snapshot is not a termination receipt.
+        boolean bClosed = bAccepted;
+        if ( bAccepted && source.hasProcessRuntimeMeta() && !source.getProcessRuntimeMeta().getStatus().isEmpty() ) {
+            bClosed = this.isTerminalUProcessStatus( source.getProcessRuntimeMeta().getStatus() );
+        }
+        result.setAccepted( bAccepted );
+        result.setSchedulerClosed( bClosed );
+        result.setPhysicalClosed( bClosed );
+        result.setOperatorActionRequired( !bAccepted || signal == ProcSignal.SIGKILL && !bClosed );
         result.setMessage( source == null ? "Empty gRPC command result." : source.getMessage() );
         return result;
     }

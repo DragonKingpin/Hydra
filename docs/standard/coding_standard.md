@@ -22,7 +22,7 @@
     }
 ```
 4. 对于代码单行不超过140字符时，不要换行（字符串场景除外）
-5. 对于 C/C++、Java使用如下匈牙利命名法（除非上下文禁用）：
+5. 目前仅 Hydra 内核要求 C/C++、Java 使用以下匈牙利命名法。其他工程新增代码使用语义化命名，不批量重命名已有标识符。
 5.1. 成员变量(基本数据类型需要叠加): mMember，mszString，mnNumber，mbFlag
 5.2. 字符串: szString，const char*: lpszString
 5.3. 任意数字（integer, decimal）: nNumber
@@ -68,4 +68,6 @@
 
 9. Hydra内核项目，原则上禁用三目表达式。 !important !so-important !important-as-fuck
 
+10. Java 生产源码及测试源码均须显式导入使用的类和静态成员，禁止通配符导入（包括 `import java.util.*;`、`import static org.junit.jupiter.api.Assertions.*;`）。删除未使用或重复的导入；除同名冲突等必要场景外，不在代码中反复使用完整限定名替代导入。
 
+11. Java 工程注释、日志、异常、默认诊断和系统生成的说明使用英文。产品固定文案由前端语言包提供，不使用翻译后的显示文本作为程序标识。保留用户内容、第三方原始诊断、署名和用于验证多语言处理的测试数据。

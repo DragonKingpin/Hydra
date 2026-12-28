@@ -1,5 +1,6 @@
 package com.walnut.redstone.ether.s3.http;
 
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 
@@ -30,7 +31,7 @@ public class S3HttpResponseWriter implements Pinenut {
         if ( info.getLastModified() != null ) {
             ret.setHeader(
                     S3HeaderNames.LastModified,
-                    DateTimeFormatter.RFC_1123_DATE_TIME.format( info.getLastModified().atOffset( ZoneOffset.UTC ) )
+                    DateTimeFormatter.RFC_1123_DATE_TIME.format( info.getLastModified().atZone( ZoneId.systemDefault() ).withZoneSameInstant( ZoneOffset.UTC ) )
             );
         }
         if ( range.isPartial() ) {

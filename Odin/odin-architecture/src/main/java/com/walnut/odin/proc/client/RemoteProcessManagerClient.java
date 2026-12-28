@@ -14,7 +14,7 @@ import com.walnut.odin.proc.entity.UProcessMirrorDTO;
 
 import java.util.Map;
 
-public interface RemoteProcessManagerClient extends RemoteProcessManagerNode {
+public interface RemoteProcessManagerClient extends RemoteProcessManagerNode, RemoteProcessCommandHandler {
 
     /**
      *  createLocalUProcess
@@ -40,6 +40,14 @@ public interface RemoteProcessManagerClient extends RemoteProcessManagerNode {
 
     RemoteVitalizationResponse vitalizeLocalUProcess( UProcessMirrorDTO handlerDTO ) throws RemoteProcessLifecycleException;
 
+    default void registerControlStateSynchronizedHandler( RemoteProcessClientStateSynchronizedHandler handler ) {
+    }
+
+    default void deregisterControlStateSynchronizedHandler( RemoteProcessClientStateSynchronizedHandler handler ) {
+    }
+
+    /** Legacy Husky consumers only. New code injects a typed port. */
+    @Deprecated
     DuplexAppointClient duplexAppointClient();
 
 }

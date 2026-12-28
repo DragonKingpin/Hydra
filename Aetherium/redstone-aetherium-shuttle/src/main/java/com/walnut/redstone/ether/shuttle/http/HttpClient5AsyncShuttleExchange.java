@@ -68,6 +68,7 @@ public class HttpClient5AsyncShuttleExchange implements ShuttleExchange {
         }
         SimpleHttpRequest ret = SimpleHttpRequest.create( request.getMethod().name(), this.createTargetUri( request ) );
         this.copyHeaders( request, ret );
+        ret.setConfig( ShuttleRequestTimeouts.resolve( this.config.getTimeout(), ret ) );
         if ( request.getBodyStream() != null ) {
             ret.setBody( request.getBodyStream().readAllBytes(), this.contentType( request ) );
         }
@@ -92,7 +93,10 @@ public class HttpClient5AsyncShuttleExchange implements ShuttleExchange {
         Set<String> blockedHeaders = this.blockedHeaders();
         for ( Map.Entry<String, String> entry : request.getHeaders().entrySet() ) {
             String name = entry.getKey();
-            if ( this.blank( name ) || blockedHeaders.contains( name.toLowerCase( Locale.ROOT ) ) ) {
+            // HttpClient owns message framing, including when a legacy policy forwards length.
+            if ( this.blank( name ) || "Content-Length".equalsIgnoreCase( name )
+                    || "Transfer-Encoding".equalsIgnoreCase( name )
+                    || blockedHeaders.contains( name.toLowerCase( Locale.ROOT ) ) ) {
                 continue;
             }
             httpRequest.setHeader( name, entry.getValue() );

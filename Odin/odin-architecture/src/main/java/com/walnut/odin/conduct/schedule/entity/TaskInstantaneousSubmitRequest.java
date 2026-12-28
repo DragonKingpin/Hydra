@@ -6,6 +6,27 @@ import com.pinecone.framework.system.prototype.Pinenut;
 import com.pinecone.framework.util.id.GUID;
 
 public class TaskInstantaneousSubmitRequest implements Pinenut {
+    /** Optional caller preparation, after round identity allocation and before publication to the scheduler. */
+    private transient java.util.function.Consumer<com.pinecone.hydra.task.kom.instance.InstanceEntry> mBeforeInsert;
+
+    public void onBeforeInsert( java.util.function.Consumer<com.pinecone.hydra.task.kom.instance.InstanceEntry> callback ) {
+        this.mBeforeInsert = callback;
+    }
+
+    public java.util.function.Consumer<com.pinecone.hydra.task.kom.instance.InstanceEntry> beforeInsert() {
+        return this.mBeforeInsert;
+    }
+
+    protected String mszRenderTime;
+
+    public String getRenderTime() {
+        return this.mszRenderTime;
+    }
+
+    public void setRenderTime( String value ) {
+        this.mszRenderTime = value;
+    }
+
 
     protected GUID          mTaskGuid;
     protected LocalDateTime mExpectTime;
@@ -41,6 +62,8 @@ public class TaskInstantaneousSubmitRequest implements Pinenut {
         context.setMode( this.mMode );
         context.setAllowLineageBypass( this.mbAllowLineageBypass );
         context.setAllowInstantaneousDepartureBypass( this.mbAllowInstantaneousDepartureBypass );
+        context.setRenderTime( this.mszRenderTime );
+        context.onBeforeInsert( this.mBeforeInsert );
         context.bindDebug( this.mszDebugProject, this.mszDebugSource, this.mszResultProvider, this.mszDebugOperator );
         return context;
     }

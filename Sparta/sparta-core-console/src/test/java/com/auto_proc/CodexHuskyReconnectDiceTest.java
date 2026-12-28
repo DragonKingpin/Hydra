@@ -40,7 +40,7 @@ import java.util.function.BooleanSupplier;
 
 class CodexHuskyReconnectDiceRig extends EnderHydra {
 
-    protected static final int PORT = 5777;
+    protected static final int PORT = Integer.getInteger( "odin.test.husky.port", 5777 );
     protected static final int RESTART_ROUNDS = 30;
     protected static final long READY_TIMEOUT_MILLIS = 20000L;
 
@@ -109,7 +109,7 @@ class CodexHuskyReconnectDiceRig extends EnderHydra {
 
     protected ServerHarness startServer( int round ) throws Exception {
         WolfMCServer wolfKing = new WolfMCServer( "", this, new JSONMaptron(
-                "{host: \"0.0.0.0\", port: " + PORT + ", SocketTimeout: 800, KeepAliveTimeout: 3600, MaximumConnections: 1000000}"
+                "{host: \"127.0.0.1\", port: " + PORT + ", SocketTimeout: 800, KeepAliveTimeout: 3600, MaximumConnections: 1000000}"
         ) );
         RemoteProcessManagerServer server = new RavenRemoteProcessManagerServer( this.processManager() );
         server.hookTransport( HuskyRemoteProcessControlTransportFactory.create( server, wolfKing ) );
@@ -139,7 +139,7 @@ class CodexHuskyReconnectDiceRig extends EnderHydra {
                 "",
                 this,
                 new JSONMaptron(
-                        "{host: \"localhost\", port: " + PORT + ", SocketTimeout: 800, KeepAliveTimeout: 3600, " +
+                        "{host: \"127.0.0.1\", port: " + PORT + ", SocketTimeout: 800, KeepAliveTimeout: 3600, " +
                                 "ParallelChannels: 3, AutoReconnect: true}"
                 )
         );

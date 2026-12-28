@@ -567,7 +567,7 @@ public class KernelTaskSchedulerReconciler implements TaskSchedulerReconciler, P
             return;
         }
 
-        InstanceExec exec = new GenericInstanceExec();
+        InstanceExec exec = GenericInstanceExec.create( this.mTaskScheduler.taskInstrument().getGuidAllocator() );
         exec.setTaskGuid( entry.getTaskGuid() );
         exec.setInstanceGuid( instanceGuid );
         exec.setTaskName( entry.getTaskName() );

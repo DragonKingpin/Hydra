@@ -1,5 +1,6 @@
 package com.pinecone.hydra.storage.file.external;
 
+import com.pinecone.hydra.storage.file.mutation.FileMutationObserver;
 import com.pinecone.hydra.storage.file.transmit.channel.ExternalUFileChannel;
 import com.pinecone.hydra.storage.file.transmit.channel.UFileAppendRequest;
 import com.pinecone.hydra.storage.file.transmit.channel.UFileOpenOption;
@@ -23,6 +24,7 @@ public class NativeExternalFileChannel implements ExternalUFileChannel {
     protected final ExternalFile    mExternalFile;
     protected final UFileOpenOption mOpenOption;
     protected final FileChannel     mChannel;
+    private FileMutationObserver.Mutation mMutation = FileMutationObserver.NONE;
     protected boolean               mClosed;
     protected boolean               mDirty;
     protected long                  mPosition;
@@ -30,8 +32,29 @@ public class NativeExternalFileChannel implements ExternalUFileChannel {
     public NativeExternalFileChannel( ExternalFile externalFile, UFileOpenOption openOption ) throws IOException {
         this.mExternalFile = externalFile;
         this.mOpenOption   = openOption;
-        this.mChannel      = this.openChannel( externalFile, openOption );
-        this.mPosition     = openOption == UFileOpenOption.APPEND ? this.mChannel.size() : 0L;
+        if ( openOption != UFileOpenOption.READ ) {
+            this.mMutation = ArchNativeExternalFileObject.changing( externalFile );
+        }
+        FileChannel opened = null;
+        try {
+            opened = this.openChannel( externalFile, openOption );
+            this.mChannel = opened;
+            if ( openOption == UFileOpenOption.APPEND ) {
+                this.mPosition = this.mChannel.size();
+            }
+        }
+        catch ( IOException | RuntimeException error ) {
+            if ( opened != null ) {
+                try {
+                    opened.close();
+                }
+                catch ( IOException closing ) {
+                    error.addSuppressed( closing );
+                }
+            }
+            this.mMutation.close();
+            throw error;
+        }
     }
 
     @Override
@@ -184,9 +207,17 @@ public class NativeExternalFileChannel implements ExternalUFileChannel {
     @Override
     public void delete() throws IOException {
         this.assertOpen();
-        this.mChannel.close();
-        this.mClosed = true;
-        Files.deleteIfExists( this.mExternalFile.getNativeFile().toPath() );
+        if ( this.mOpenOption == UFileOpenOption.READ ) {
+            this.mMutation = ArchNativeExternalFileObject.changing( this.mExternalFile );
+        }
+        try {
+            this.mChannel.close();
+            Files.deleteIfExists( this.mExternalFile.getNativeFile().toPath() );
+        }
+        finally {
+            this.mClosed = true;
+            this.mMutation.close();
+        }
     }
 
     @Override
@@ -197,11 +228,15 @@ public class NativeExternalFileChannel implements ExternalUFileChannel {
     @Override
     public void close() throws IOException {
         if ( !this.mClosed ) {
-            if ( this.mDirty ) {
-                this.commit();
+            try ( FileChannel closing = this.mChannel ) {
+                if ( this.mDirty ) {
+                    this.commit();
+                }
             }
-            this.mChannel.close();
-            this.mClosed = true;
+            finally {
+                this.mClosed = true;
+                this.mMutation.close();
+            }
         }
     }
 

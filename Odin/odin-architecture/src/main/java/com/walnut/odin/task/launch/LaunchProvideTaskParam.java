@@ -9,6 +9,16 @@ import com.pinecone.hydra.task.marshal.TaskScheduleType;
 import com.walnut.odin.task.TaskInstantiationScenario;
 
 public class LaunchProvideTaskParam implements Pinenut {
+    protected String mszRenderTime;
+
+    public String getRenderTime() {
+        return this.mszRenderTime;
+    }
+
+    public void setRenderTime( String value ) {
+        this.mszRenderTime = value;
+    }
+
 
     protected GUID          mTaskGuid;
     protected GUID          mInstanceGuid;

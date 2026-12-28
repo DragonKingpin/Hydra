@@ -4,6 +4,9 @@ import com.pinecone.framework.util.id.GUID;
 import com.pinecone.hydra.storage.bucket.Bucket;
 import com.pinecone.hydra.storage.bucket.BucketInstrument;
 import com.pinecone.hydra.storage.bucket.GenericBucket;
+import com.pinecone.hydra.storage.bucket.purge.BucketActivity;
+import com.pinecone.hydra.storage.bucket.purge.BucketPurgePhase;
+import com.pinecone.hydra.storage.bucket.purge.BucketPurgeProgressListener;
 import com.pinecone.hydra.storage.bucket.purge.BucketPurgeProgress;
 import com.pinecone.hydra.storage.bucket.purge.BucketPurgeReport;
 import com.pinecone.hydra.storage.file.KOMFileSystem;
@@ -152,6 +155,9 @@ public class GenericStorageLifecycleService implements StorageLifecycleService, 
                 null,
                 "Task canceled by operator."
         );
+        if ( this.getTask( taskGuid ).getStatus() != StorageLifecycleTaskStatus.CANCELED ) {
+            throw new IllegalStateException( "Only a prepared lifecycle task can be canceled." );
+        }
     }
 
     protected void runTask( GUID taskGuid, StorageLifecycleRequest request ) {
@@ -162,6 +168,9 @@ public class GenericStorageLifecycleService implements StorageLifecycleService, 
                 null,
                 "Lifecycle task started."
         );
+        if ( this.getTask( taskGuid ).getStatus() != StorageLifecycleTaskStatus.RUNNING ) {
+            return;
+        }
         try {
             StorageLifecycleTaskType taskType = request.getTaskType();
             GUID targetGuid = request.getTargetGuid();
@@ -196,9 +205,20 @@ public class GenericStorageLifecycleService implements StorageLifecycleService, 
     }
 
     protected void runBucket( GUID taskGuid, GUID bucketGuid, boolean format ) {
+        BucketPurgeProgressListener listener = new BucketPurgeProgressListener() {
+            @Override
+            public GUID taskGuid() {
+                return taskGuid;
+            }
+
+            @Override
+            public void onProgress( BucketPurgeProgress progress ) {
+                GenericStorageLifecycleService.this.updateBucketProgress( taskGuid, progress );
+            }
+        };
         BucketPurgeReport report = format
-                ? this.mFileSystem.formatBucket( bucketGuid, this.mVolumeManager, progress -> this.updateBucketProgress( taskGuid, progress ) )
-                : this.mFileSystem.purgeBucket( bucketGuid, this.mVolumeManager, progress -> this.updateBucketProgress( taskGuid, progress ) );
+                ? this.mFileSystem.formatBucket( bucketGuid, this.mVolumeManager, listener )
+                : this.mFileSystem.purgeBucket( bucketGuid, this.mVolumeManager, listener );
         this.mTaskManipulator.updateDone(
                 taskGuid,
                 StorageLifecyclePhase.DONE.name(),
@@ -300,9 +320,33 @@ public class GenericStorageLifecycleService implements StorageLifecycleService, 
     }
 
     protected void updateBucketProgress( GUID taskGuid, BucketPurgeProgress progress ) {
+        BucketPurgePhase phase = progress.getPhase();
+        if ( phase == null || phase == BucketPurgePhase.DONE || phase == BucketPurgePhase.FAILED ) {
+            return;
+        }
+        StorageLifecyclePhase mapped;
+        switch ( phase ) {
+            case LOCKING_BUCKET:
+                mapped = StorageLifecyclePhase.CHECKING_DEPENDENCY;
+                break;
+            case SCANNING:
+                mapped = StorageLifecyclePhase.SCANNING;
+                break;
+            case RELEASING_FILE_DATA:
+                mapped = StorageLifecyclePhase.RELEASING_DATA;
+                break;
+            case PURGING_FAT:
+                mapped = StorageLifecyclePhase.DELETING_FAT;
+                break;
+            case FINALIZING:
+                mapped = StorageLifecyclePhase.DELETING_BUCKET;
+                break;
+            default:
+                mapped = StorageLifecyclePhase.DELETING_METADATA;
+        }
         this.mTaskManipulator.updateProgress(
                 taskGuid,
-                progress.getPhase() == null ? StorageLifecyclePhase.RELEASING_DATA.name() : progress.getPhase().name(),
+                mapped.name(),
                 progress.getTotalCount(),
                 progress.getDoneCount(),
                 progress.getCurrentGuid() == null ? null : progress.getCurrentGuid().toString(),
@@ -317,6 +361,28 @@ public class GenericStorageLifecycleService implements StorageLifecycleService, 
             return;
         }
         plan.setTargetName( bucket.getUserIdentifier() + "@" + bucket.getBucketName() );
+        if ( "DELETED".equals( bucket.getStatus() ) && request.getTaskType() == StorageLifecycleTaskType.BUCKET_PURGE ) {
+            plan.addAction( "ALREADY_DELETED", "Bucket is already purged.", 0L );
+            return;
+        }
+        boolean retry = "DELETING".equals( bucket.getStatus() ) && this.fileMasterManipulator().compositionTransaction(
+                tx -> tx.first( "SELECT 1 FROM hydra_storage_lifecycle_task WHERE target_guid=? AND task_type=? "
+                        + "AND status='FAILED' AND result_snapshot=? LIMIT 1",
+                        row -> 1, bucket.getGuid(), request.getTaskType().name(), BucketActivity.ADMITTED ) != null );
+        if ( !"READY".equals( bucket.getStatus() ) && !retry ) {
+            plan.addBlocker( "BUCKET_NOT_READY", "Bucket is unavailable for this operation.", 1L );
+            return;
+        }
+        try {
+            this.fileMasterManipulator().compositionTransaction( tx -> {
+                BucketActivity.check( this.mFileSystem, tx, bucket.getGuid() );
+                return null;
+            } );
+        }
+        catch ( IllegalStateException ex ) {
+            plan.addBlocker( "BUCKET_BUSY", ex.getMessage(), 1L );
+            return;
+        }
         plan.setEstimatedTotalCount( 1L );
         plan.addWarning( "ASYNC_PURGE", "Bucket lifecycle operation will run as a background task.", 1L );
         plan.addAction(
@@ -343,6 +409,11 @@ public class GenericStorageLifecycleService implements StorageLifecycleService, 
         }
         if ( mountCount > 0L ) {
             plan.addBlocker( "MOUNT_REFERENCE", "Logical volume still has active mount records.", mountCount );
+        }
+        long reservations = this.fileMasterManipulator().compositionTransaction( tx -> tx.first(
+                "SELECT COUNT(*) FROM hydra_volume_capacity_reservation WHERE volume_guid=?", row -> row.getLong( 1 ), volumeGuid ) );
+        if ( reservations > 0L ) {
+            plan.addBlocker( "CAPACITY_RESERVATION", "Volume has pending capacity reservations.", reservations );
         }
         if ( locationCount > 0L ) {
             plan.addBlocker( "FAT_LOCATION_REFERENCE", "Logical volume still has FAT chunk locations.", locationCount );
@@ -453,6 +524,11 @@ public class GenericStorageLifecycleService implements StorageLifecycleService, 
         }
         if ( request.getTargetType() == null ) {
             request.setTargetType( this.targetTypeOf( request.getTaskType() ) );
+        }
+        if ( request.getTargetType() != this.targetTypeOf( request.getTaskType() )
+                && !( request.getTaskType() == StorageLifecycleTaskType.UOFS_PATH_REMOVE
+                && request.getTargetType() == StorageLifecycleTargetType.UOFS_PATH_BATCH ) ) {
+            throw new IllegalArgumentException( "Lifecycle target type does not match operation." );
         }
         if ( request.getOperationMode() == null ) {
             request.setOperationMode( this.operationModeOf( request.getTaskType() ) );
@@ -578,6 +654,15 @@ public class GenericStorageLifecycleService implements StorageLifecycleService, 
         ret.put( "targetType", plan.getTargetType() == null ? null : plan.getTargetType().name() );
         ret.put( "targetGuid", plan.getTargetGuid() == null ? null : plan.getTargetGuid().toString() );
         ret.put( "targetName", plan.getTargetName() );
+        if ( plan.getTargetType() == StorageLifecycleTargetType.BUCKET ) {
+            Bucket bucket = this.bucketKernel().get( plan.getTargetGuid() );
+            if ( bucket != null ) {
+                ret.put( "userIdentifier", bucket.getUserIdentifier() );
+                ret.put( "bucketName", bucket.getBucketName() );
+                ret.put( "bucketIdentifier", bucket.getBucketIdentifier() );
+                ret.put( "volumeGuid", bucket.getVolumeGuid() );
+            }
+        }
         ret.put( "operationMode", plan.getOperationMode() == null ? null : plan.getOperationMode().name() );
         ret.put( "status", plan.getStatus() == null ? null : plan.getStatus().name() );
         ret.put( "riskLevel", plan.getRiskLevel() == null ? null : plan.getRiskLevel().name() );

@@ -119,6 +119,6 @@
     </select>
 
     <select id="getGuidsByNameID" resultType="com.pinecone.framework.util.id.GUID">
-        SELECT guid FROM hydra_device_cluster_node WHERE name = #{name} AND guid != #{guid}
+        SELECT guid FROM hydra_device_cluster_node WHERE name = #{name} AND guid = #{guid}
     </select>
 </mapper>

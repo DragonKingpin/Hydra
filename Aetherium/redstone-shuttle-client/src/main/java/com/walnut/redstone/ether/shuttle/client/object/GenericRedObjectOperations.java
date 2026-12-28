@@ -2,6 +2,8 @@ package com.walnut.redstone.ether.shuttle.client.object;
 
 import java.io.InputStream;
 
+import com.walnut.redstone.ether.red.RedSchemes;
+
 import com.walnut.redstone.ether.object.ObjectListResult;
 import com.walnut.redstone.ether.object.ObjectMetadata;
 import com.walnut.redstone.ether.shuttle.client.engine.ObjectStorageEngine;
@@ -66,12 +68,25 @@ public class GenericRedObjectOperations implements RedObjectOperations {
 
     @Override
     public void delete( String szUri ) {
-        this.delete( this.toObjectRef( this.uriParser.parse( szUri ) ) );
+        this.delete( szUri, null );
+    }
+
+    @Override
+    public void delete( String value, RedDeleteOptions options ) {
+        RedShuttleUri uri = this.uriParser.parse( value );
+        RedDeleteOptions defaults = RedSchemes.S3.equals( uri.getScheme() )
+                ? RedDeleteOptions.S3_DEFAULT : RedDeleteOptions.KEEP;
+        this.delete( this.toObjectRef( uri ), options == null ? defaults : options );
     }
 
     @Override
     public void delete( RedObjectRef ref ) {
-        this.objectStorageEngine.deleteObject( ref );
+        this.delete( ref, RedDeleteOptions.KEEP );
+    }
+
+    @Override
+    public void delete( RedObjectRef ref, RedDeleteOptions options ) {
+        this.objectStorageEngine.deleteObject( ref, options == null ? RedDeleteOptions.KEEP : options );
     }
 
     @Override

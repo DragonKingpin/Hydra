@@ -76,6 +76,7 @@ public class GenericBucketPurgeExecutor implements BucketPurgeExecutor {
                 return report;
             }
             this.lockBucket( bucketGuid, report, listener );
+            this.mFileSystem.mutations().clearBucketMetadata( bucketGuid );
             long totalCount = this.scanTotalCount( bucketGuid, report, listener );
             report.setTotalCount( totalCount );
             this.releaseFileData( bucketGuid, report, listener );
@@ -121,7 +122,37 @@ public class GenericBucketPurgeExecutor implements BucketPurgeExecutor {
             @Nullable BucketPurgeProgressListener listener
     ) {
         this.emit( report, listener, BucketPurgePhase.LOCKING_BUCKET, bucketGuid, "Locking bucket for synchronous purge." );
-        this.mBucketManipulator.updateStatus( bucketGuid, STATUS_DELETING );
+        this.mFileMasterManipulator.compositionTransaction( tx -> {
+            String status = tx.first( "SELECT bucket_status FROM hydra_uofs_bucket WHERE guid=? FOR UPDATE",
+                    row -> row.getString( 1 ), bucketGuid );
+            GUID task = listener == null ? null : listener.taskGuid();
+            String operation = "BUCKET_" + report.getOperation().name();
+            if ( STATUS_DELETING.equals( status ) && task != null ) {
+                String owner = tx.first( "SELECT task_type FROM hydra_storage_lifecycle_task WHERE target_guid=? "
+                        + "AND result_snapshot=? ORDER BY id DESC LIMIT 1 FOR UPDATE",
+                        row -> row.getString( 1 ), bucketGuid, BucketActivity.ADMITTED );
+                if ( !operation.equals( owner ) || tx.update( "UPDATE hydra_storage_lifecycle_task "
+                        + "SET result_snapshot=? WHERE target_guid=? AND task_type=? "
+                        + "AND status='FAILED' AND result_snapshot=?",
+                        BucketActivity.SUPERSEDED, bucketGuid, operation, BucketActivity.ADMITTED ) != 1 ) {
+                    throw new IllegalStateException( "Bucket operation is still active or has a different owner." );
+                }
+            }
+            else if ( !STATUS_READY.equals( status ) ) {
+                throw new IllegalStateException( "Bucket is no longer ready: " + bucketGuid );
+            }
+            BucketActivity.check( this.mFileSystem, tx, bucketGuid );
+            if ( task != null ) {
+                tx.requireOne( "UPDATE hydra_storage_lifecycle_task SET result_snapshot=? "
+                        + "WHERE guid=? AND target_guid=? AND task_type=? AND status='RUNNING'",
+                        BucketActivity.ADMITTED, task, bucketGuid, operation );
+            }
+            if ( STATUS_READY.equals( status ) ) {
+                tx.requireOne( "UPDATE hydra_uofs_bucket SET bucket_status=? WHERE guid=? AND bucket_status=?",
+                        STATUS_DELETING, bucketGuid, STATUS_READY );
+            }
+            return null;
+        } );
     }
 
     protected long scanTotalCount(
@@ -196,11 +227,10 @@ public class GenericBucketPurgeExecutor implements BucketPurgeExecutor {
     ) {
         this.emit( report, listener, BucketPurgePhase.PURGING_FAT, bucketGuid, "Purging FAT residue." );
         long locationCount = this.mFileMasterManipulator.getFileChunkLocationManipulator().countByBucketGuid( bucketGuid );
-        this.mFileMasterManipulator.getFileChunkLocationManipulator().deleteByBucketGuid( bucketGuid );
-        this.advance( report, listener, BucketPurgePhase.PURGING_FAT, bucketGuid, locationCount, "Purged FAT locations." );
         long chunkCount = this.mFileMasterManipulator.getFileChunkManipulator().countByBucketGuid( bucketGuid );
-        this.mFileMasterManipulator.getFileChunkManipulator().deleteByBucketGuid( bucketGuid );
-        this.advance( report, listener, BucketPurgePhase.PURGING_FAT, bucketGuid, chunkCount, "Purged FAT chunks." );
+        if ( locationCount != 0L || chunkCount != 0L ) {
+            throw new IllegalStateException( "Unreleased FAT records require recovery before completing bucket cleanup." );
+        }
     }
 
     protected void purgeJournal(
@@ -291,12 +321,18 @@ public class GenericBucketPurgeExecutor implements BucketPurgeExecutor {
             @Nullable BucketPurgeProgressListener listener
     ) {
         this.emit( report, listener, BucketPurgePhase.FINALIZING, bucketGuid, "Finalizing bucket operation." );
-        if ( operation == BucketPurgeOperation.PURGE ) {
-            this.mBucketManipulator.updateStatus( bucketGuid, STATUS_DELETED );
-        }
-        else {
-            this.mBucketManipulator.updateStatus( bucketGuid, STATUS_READY );
-        }
+        this.mFileMasterManipulator.compositionTransaction( tx -> {
+            String status = operation == BucketPurgeOperation.PURGE ? STATUS_DELETED : STATUS_READY;
+            tx.requireOne( "UPDATE hydra_uofs_bucket SET bucket_status=? WHERE guid=? AND bucket_status=?",
+                    status, bucketGuid, STATUS_DELETING );
+            if ( listener != null && listener.taskGuid() != null ) {
+                tx.requireOne( "UPDATE hydra_storage_lifecycle_task SET status='DONE', phase='DONE', "
+                        + "done_count=?, total_count=?, message='Bucket cleanup completed.', result_snapshot=plan_snapshot "
+                        + "WHERE guid=? AND target_guid=? AND status='RUNNING' AND result_snapshot=?",
+                        report.getDoneCount(), report.getTotalCount(), listener.taskGuid(), bucketGuid, BucketActivity.ADMITTED );
+            }
+            return null;
+        } );
     }
 
     protected long countPathCacheByBucketGuid( GUID bucketGuid ) {

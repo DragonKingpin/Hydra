@@ -32,5 +32,10 @@
             <version>1.2.1</version>
             <scope>compile</scope>
         </dependency>
+        <dependency>
+            <groupId>com.walnut.odin</groupId>
+            <artifactId>odin-runtime-grpc-protocol</artifactId>
+            <version>2.5.1</version>
+        </dependency>
     </dependencies>
 </project>

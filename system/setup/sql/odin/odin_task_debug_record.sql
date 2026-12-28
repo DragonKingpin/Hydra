@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS `odin_task_debug_record` (
   `task_name` varchar(255) NOT NULL COMMENT '任务名称快照',
   `task_type` varchar(64) NOT NULL COMMENT '任务类型',
   `operator_name` varchar(128) DEFAULT NULL COMMENT '操作人',
+  `render_time` varchar(32) DEFAULT NULL COMMENT '调试显式渲染日期',
   `source_ref` varchar(128) DEFAULT NULL COMMENT '代码快照引用',
   `result_provider` varchar(64) DEFAULT NULL COMMENT '结果提供者',
   `result_ref` varchar(128) DEFAULT NULL COMMENT '结果引用',

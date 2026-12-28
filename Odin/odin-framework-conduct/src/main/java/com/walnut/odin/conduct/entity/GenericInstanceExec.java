@@ -3,12 +3,14 @@ package com.walnut.odin.conduct.entity;
 
 
 import com.pinecone.framework.util.id.GUID;
+import com.pinecone.framework.util.id.GuidAllocator;
 import com.pinecone.framework.util.json.homotype.BeanMapDecoder;
 import java.time.LocalDateTime;
 import java.util.Map;
 
 public class GenericInstanceExec implements InstanceExec {
     protected long          id;
+    protected GUID          mGuid;
     protected GUID          taskGuid;
     protected GUID          instanceGuid;
     protected String        taskName;
@@ -27,6 +29,22 @@ public class GenericInstanceExec implements InstanceExec {
     protected LocalDateTime startTime;
     protected LocalDateTime runTime;
     protected LocalDateTime finishTime;
+
+    public static GenericInstanceExec create( GuidAllocator allocator ) {
+        GenericInstanceExec exec = new GenericInstanceExec();
+        exec.setGuid( java.util.Objects.requireNonNull( allocator.nextGUID() ) );
+        return exec;
+    }
+
+    @Override
+    public GUID getGuid() {
+        return this.mGuid;
+    }
+
+    @Override
+    public void setGuid( GUID guid ) {
+        this.mGuid = guid;
+    }
 
     public GenericInstanceExec() {
     }

@@ -18,6 +18,10 @@ public interface VolumeConfig extends Pinenut {
 
     long getDefaultAllocationUnit();
 
+    default int getReservationExpirySeconds() {
+        return 900;
+    }
+
     default String getPathNameSeparator() {
         return StorageConstants.PathSeparator;
     }

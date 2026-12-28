@@ -19,7 +19,7 @@ public class FileMappingDriver extends ArchMappingDriver implements KOIMappingDr
         super( superiorProcess, ibatisClient, dispenserCenter, FileMappingDriver.class.getPackageName().replace( "hydranium", "" ) );
         ibatisClient.addXMLObjectScope( "mapper.kernel.file" );
 
-        this.mKOIMasterManipulator = new FileMasterManipulatorImpl( this );
+        this.mKOIMasterManipulator = new FileMasterManipulatorImpl( this, ibatisClient );
     }
 
     @Override

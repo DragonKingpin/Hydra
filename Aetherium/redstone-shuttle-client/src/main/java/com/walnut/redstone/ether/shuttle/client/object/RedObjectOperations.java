@@ -25,6 +25,10 @@ public interface RedObjectOperations extends Pinenut {
 
     void delete( RedObjectRef ref );
 
+    void delete( String uri, RedDeleteOptions options );
+
+    void delete( RedObjectRef ref, RedDeleteOptions options );
+
     ObjectListResult list( String szUri, RedObjectListOptions options );
 
     ObjectListResult list( RedBucketRef bucketRef, RedObjectListOptions options );

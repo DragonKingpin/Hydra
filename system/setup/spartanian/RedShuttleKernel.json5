@@ -4,7 +4,7 @@
   "defaultTarget": "local-titan-aether",
 
   "httpClient": {
-    "type": "ApacheHttpClient5Async",
+    "type": "ApacheHttpClient5ClassicStreaming",
     "ioThreadCount": 4,
     "userAgent": "RedShuttle/1.0"
   },
@@ -19,7 +19,8 @@
   "timeout": {
     "connectTimeoutMillis": 3000,
     "connectionRequestTimeoutMillis": 3000,
-    "responseTimeoutMillis": 30000
+    "responseTimeoutMillis": 30000,
+    "copyResponseTimeoutMillis": 300000
   },
 
   "retry": {
@@ -34,7 +35,7 @@
     "forwardCookie": false,
     "forwardRange": true,
     "forwardContentType": true,
-    "forwardContentLength": true,
+    "forwardContentLength": false,
     "blockedHeaders": [
       "connection",
       "keep-alive",
@@ -70,7 +71,10 @@
       "kind": "TitanAether",
       "baseUrl": "http://localhost:5481",
       "enabled": true,
-      "weight": 100
+      "weight": 100,
+      "pathPrefixes": [
+        "/"
+      ]
     }
   ]
 }

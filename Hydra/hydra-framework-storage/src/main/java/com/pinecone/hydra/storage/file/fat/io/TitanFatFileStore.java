@@ -1,5 +1,8 @@
 package com.pinecone.hydra.storage.file.fat.io;
 
+import com.pinecone.hydra.storage.volume.capacity.DirectCapacity;
+import com.pinecone.hydra.storage.volume.UniformVolumeManager;
+import com.pinecone.hydra.storage.volume.object.ObjectSimpleVolume;
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.hydra.storage.file.KOMFileSystem;
 import com.pinecone.hydra.storage.file.entity.FileNode;
@@ -9,7 +12,6 @@ import com.pinecone.hydra.storage.file.fat.entity.FileChunkLocation;
 import com.pinecone.hydra.storage.file.fat.entity.FileChunkLocationType;
 import com.pinecone.hydra.storage.file.fat.service.ChunkRange;
 import com.pinecone.hydra.storage.file.fat.service.ChunkSlice;
-import com.pinecone.hydra.storage.file.journal.Journal;
 import com.pinecone.hydra.storage.file.journal.JournalInstrument;
 import com.pinecone.hydra.storage.file.journal.JournalItem;
 import com.pinecone.hydra.storage.file.journal.JournalItemBuilder;
@@ -140,15 +142,7 @@ public class TitanFatFileStore implements FatFileStore {
             chunk.setCrc32( check.getCrc32() );
             chunk.setBucketGuid( this.mBucketGuid );
             FileChunkLocation location = this.newLocation( fileNode, chunk, range.getValidSize() );
-            JournalItem dataItem = this.recordDataItem( journalScope, location );
-            this.mFatChunkStore.write( location, ByteBuffer.wrap( bytes ) );
-            journalScope.markApplied( dataItem );
-            JournalItem chunkItem = this.recordChunkItem( journalScope, chunk );
-            this.mFatChunkInstrument.saveChunk( chunk );
-            journalScope.markApplied( chunkItem );
-            JournalItem locationItem = this.recordLocationItem( journalScope, location );
-            this.mFatChunkInstrument.saveLocation( location );
-            journalScope.markApplied( locationItem );
+            this.storeReserved( journalScope, location, chunk, bytes );
             checksum += check.getChecksum();
             crc32Xor = written == 0L ? check.getCrc32() : ( crc32Xor ^ check.getCrc32() );
             written += bytes.length;
@@ -181,37 +175,9 @@ public class TitanFatFileStore implements FatFileStore {
         long remaining = size;
         long logicalOffset = currentSize;
         long appended = 0L;
-        if ( !chunks.isEmpty() ) {
-            FileChunk lastChunk = chunks.get( chunks.size() - 1 );
-            long freeInLastChunk = lastChunk.getChunkSize() - lastChunk.getValidSize();
-            if ( freeInLastChunk > 0L && remaining > 0L ) {
-                long fillSize = Math.min( freeInLastChunk, remaining );
-                FileChunkLocation location = this.mFatChunkInstrument.getReadyLocation( lastChunk.getGuid() );
-                if ( location == null ) {
-                    throw new IllegalStateException( "Last chunk has no READY location: " + lastChunk.getGuid() );
-                }
-                byte[] bytes = this.readFully( inputStream, fillSize );
-                long oldValidSize = lastChunk.getValidSize();
-                String oldChunkPayload = JournalPayloads.chunk( lastChunk );
-                String oldLocationPayload = JournalPayloads.location( location );
-                JournalItem dataItem = this.recordDataItem( journalScope, location );
-                this.mFatChunkStore.write( location, oldValidSize, ByteBuffer.wrap( bytes ) );
-                journalScope.markApplied( dataItem );
-                lastChunk.setValidSize( oldValidSize + bytes.length );
-                location.setLengthBytes( location.getLengthBytes() + bytes.length );
-                ChunkCheck check = this.checkChunk( location, lastChunk.getValidSize() );
-                lastChunk.setChecksum( check.getChecksum() );
-                lastChunk.setCrc32( check.getCrc32() );
-                JournalItem chunkItem = this.recordChunkItem( journalScope, lastChunk, oldChunkPayload );
-                this.mFatChunkInstrument.saveChunk( lastChunk );
-                journalScope.markApplied( chunkItem );
-                JournalItem locationItem = this.recordLocationItem( journalScope, location, oldLocationPayload );
-                this.mFatChunkInstrument.saveLocation( location );
-                journalScope.markApplied( locationItem );
-                logicalOffset += bytes.length;
-                appended += bytes.length;
-                remaining -= bytes.length;
-            }
+        // A chunk size is a sizing policy, not a physical reservation. Never overrun a short extent.
+        if ( !chunks.isEmpty() && chunks.get( chunks.size() - 1 ).getValidSize() < chunkSize ) {
+            chunkSize = this.mFatChunkInstrument.chooseChunkSize( Math.addExact( currentSize, size ) );
         }
         while ( remaining > 0L ) {
             long validSize = Math.min( chunkSize, remaining );
@@ -223,15 +189,7 @@ public class TitanFatFileStore implements FatFileStore {
             chunk.setCrc32( check.getCrc32() );
             chunk.setBucketGuid( this.mBucketGuid );
             FileChunkLocation location = this.newLocation( fileNode, chunk, validSize );
-            JournalItem dataItem = this.recordDataItem( journalScope, location );
-            this.mFatChunkStore.write( location, ByteBuffer.wrap( bytes ) );
-            journalScope.markApplied( dataItem );
-            JournalItem chunkItem = this.recordChunkItem( journalScope, chunk );
-            this.mFatChunkInstrument.saveChunk( chunk );
-            journalScope.markApplied( chunkItem );
-            JournalItem locationItem = this.recordLocationItem( journalScope, location );
-            this.mFatChunkInstrument.saveLocation( location );
-            journalScope.markApplied( locationItem );
+            this.storeReserved( journalScope, location, chunk, bytes );
             logicalOffset += validSize;
             appended += validSize;
             remaining -= validSize;
@@ -319,6 +277,12 @@ public class TitanFatFileStore implements FatFileStore {
     }
 
     protected long withJournal( JournalType type, FileNode fileNode, JournaledOperation operation ) throws IOException {
+        try ( var ignored = this.mFileSystem.mutations().beforeMutation( fileNode ) ) {
+            return this.runJournal( type, fileNode, operation );
+        }
+    }
+
+    private long runJournal( JournalType type, FileNode fileNode, JournaledOperation operation ) throws IOException {
         if ( this.mJournalInstrument == null ) {
             return operation.run( JournalScope.open( null, type, fileNode ) );
         }
@@ -377,6 +341,38 @@ public class TitanFatFileStore implements FatFileStore {
         return bytes;
     }
 
+    protected void storeReserved( JournalScope journalScope, FileChunkLocation location, FileChunk chunk,
+                                  byte[] bytes ) throws IOException {
+        DirectCapacity capacity = null;
+        if ( location.getLocationType() == FileChunkLocationType.VOLUME_DIRECT_OBJECT
+                && this.mVolumeManager instanceof UniformVolumeManager
+                && this.mVolumeManager.loadVolume( location.getVolumeGuid() ) instanceof ObjectSimpleVolume ) {
+            capacity = ( (UniformVolumeManager) this.mVolumeManager ).capacity( this.mFileSystem.getFileMasterManipulator() );
+            capacity.reserve( location, chunk.getFileGuid() );
+        }
+        try {
+            JournalItem dataItem = this.recordDataItem( journalScope, location );
+            if ( this.mFatChunkStore.write( location, ByteBuffer.wrap( bytes ) ) != bytes.length ) {
+                throw new EOFException( "Incomplete chunk write." );
+            }
+            journalScope.markApplied( dataItem );
+            JournalItem chunkItem = this.recordChunkItem( journalScope, chunk );
+            this.mFatChunkInstrument.saveChunk( chunk );
+            journalScope.markApplied( chunkItem );
+            JournalItem locationItem = this.recordLocationItem( journalScope, location );
+            this.mFatChunkInstrument.saveLocation( location );
+            journalScope.markApplied( locationItem );
+        }
+        finally {
+            if ( capacity != null ) {
+                capacity.finish( location );
+            }
+            if ( location.getLocationType() == FileChunkLocationType.VOLUME_BLOCK_EXTENT ) {
+                this.mVolumeSpaceAllocator.finish( location.getVolumeGuid(), location.getVolumeOffset(), bytes.length );
+            }
+        }
+    }
+
     protected FileChunkLocation newLocation( FileNode fileNode, FileChunk chunk, long validSize ) throws IOException {
         if ( this.mVolumeManager == null ) {
             FileChunkLocation location = this.mFatChunkInstrument.newLocation(
@@ -415,6 +411,10 @@ public class TitanFatFileStore implements FatFileStore {
             return location;
         }
         long volumeOffset = this.mVolumeSpaceAllocator.allocate( this.mWriteVolumeGuid, validSize );
+        if ( volumeOffset > volume.getLogicalSize() - validSize ) {
+            this.mVolumeSpaceAllocator.finish( this.mWriteVolumeGuid, volumeOffset, validSize );
+            throw new IOException( "Insufficient volume space." );
+        }
         FileChunkLocation location = this.mFatChunkInstrument.newLocation(
                 chunk.getGuid(),
                 this.mWriteVolumeGuid,

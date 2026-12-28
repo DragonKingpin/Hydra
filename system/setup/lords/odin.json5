@@ -11,6 +11,52 @@
     "processManager"   : "__SystemTaskManager__",
   },
 
+  "remoteProcessControl": {
+    "detachedObservation": {
+      "enable": true,
+      "graceMillis": 30000,
+      "sweepMillis": 5000,
+      "expireAsyncThreads": 2,
+      "missingAfterReconnectPolicy": "fail",
+    },
+
+    "transports": [
+      {
+        "type"   : "husky",
+        "enable" : true,
+        "driver" : "WolfKing",
+      },
+      {
+        "type"                         : "grpc",
+        "enable"                       : true,
+        "name"                         : "OdinGrpcControlServer",
+        "host"                         : "0.0.0.0",
+        "port"                         : 5888,
+        "insecure"                     : true,
+        "handshakeTimeoutMillis"       : 0,
+        "keepAliveTimeSec"             : 20,
+        "keepAliveTimeoutSec"          : 10,
+        "enableHeartbeat"              : true,
+        "heartbeatIntervalMillis"      : 5000,
+        "maximumConnections"           : 2147483647,
+        "maxInboundMessageSize"        : 4194304,
+        "maxInboundMetadataSize"       : 8192,
+        "permitKeepAliveTimeSec"       : 15,
+        "permitKeepAliveWithoutCalls"  : true,
+
+        // Additional gRPC services registered via reflection on the same server.
+        // checkMode: "strict" — fail startup if class not found;
+        //            "warn"   — log warning and skip.
+        "additionalGrpcServices": {
+          "checkMode": "warn",
+          "services": [
+            "com.walnut.odin.praetorian.transport.grpc.GrpcPraetorianService",
+          ],
+        },
+      },
+    ],
+  },
+
   "kernelConfig": {
     "instanceTitleTimeFormat": "yyyy_MM_dd_HH_mm_ss",
     "defaultDateTimeFormat": "yyyy-MM-dd HH:mm:ss",
@@ -20,7 +66,62 @@
 
   "scheduler": {
 
+    "enable": true,
+    "mode": "single-master",
     "partitionName": "__DEFAULT__",
+
+    "cycleEngine": {
+      "enable": false,
+      "nodeId": "odin-master-001",
+      "startupDelayMillis": 3000,
+      "tickMillis": 10000,
+      "hourlyPulseMillis": 10000,
+      "dailyPulseMillis": 60000,
+      "recoveryPulseMillis": 5000,
+      "allowOverlappedPulse": false,
+      "gracefulShutdownMillis": 10000,
+      "enablePulseLog": true,
+      "slowPulseMillis": 5000,
+      "prepareLeadSeconds": {
+        "minute": 60,
+        "hour": 3600,
+        "daily": 14400,
+      },
+      "prepareCatchUpWindowMinutes": {
+        "minute": 10,
+        "hour": 60,
+        "daily": 240,
+      },
+      "prepareMaxInstancesPerPulse": {
+        "minute": 10,
+        "hour": 6,
+        "daily": 3,
+      },
+    },
+
+    "instantaneousEngine": {
+      "enable": false,
+      "startupDelayMillis": 1000,
+      "pulseMillis": 3000,
+      "scanIdWindow": 1000,
+      "maxInstancesPerPulse": 200,
+      "enablePulseLog": true,
+      "slowPulseMillis": 3000,
+    },
+
+    "patrolWatchdog": {
+      "enable": false,
+      "pulseMillis": 5000,
+      "startupObservationMillis": 30000,
+      "runningLostGraceMillis": 30000,
+      "scanIdWindow": 1000,
+
+      "rules": {
+        "runningProcessAlive": {
+          "enable": true,
+        },
+      },
+    },
 
     "globalAllocator": {
       "__DEFAULT__": {
@@ -79,6 +180,79 @@
 
         }
       }
+    },
+
+  },
+
+  "formation": {
+
+    "enable": false,
+    "mode": "single-master",
+    "partitionName": "__DEFAULT__",
+    "nodeId": "odin-formation-001",
+
+    "scheduler": {
+      "enable": true,
+      "startupDelayMillis": 3000,
+      "tickMillis": 10000,
+      "recoveryPulseMillis": 5000,
+      "allowOverlappedPulse": false,
+      "gracefulShutdownMillis": 10000,
+      "enablePulseLog": true,
+      "slowPulseMillis": 5000,
+    },
+
+    "dispatcher": {
+      "enable": true,
+      "workerThreadCount": 4,
+      "queueCapacity": 1024,
+      "pollBatchSize": 16,
+      "offerTimeoutMillis": 1000,
+      "idleSleepMillis": 50,
+    },
+
+    "strategy": {
+      "defaultType": "FixedPage",
+
+      "fixedPage": {
+        "pageSize": 5,
+        "frameSize": 1,
+        "maximumInflightPage": 1,
+        "leaseSeconds": 300,
+      },
+
+      "preemptiveFrame": {
+        "concurrentLimit": 5,
+        "claimBatchSize": 5,
+        "dependencyWaitLimit": 128,
+        "releaseBatchSize": 16,
+        "leaseSeconds": 300,
+      },
+
+      "windowedPage": {
+        "windowSize": 4,
+        "pageSize": 5,
+        "frameSize": 1,
+        "maximumInflightFrame": 20,
+        "leaseSeconds": 300,
+      },
+    },
+
+    "recovery": {
+      "enable": true,
+      "startupReconcile": true,
+      "expireLeaseSeconds": 600,
+      "recoveryBatchSize": 64,
+      "recoverClaimedFrames": true,
+      "recoverSubmittedFrames": false,
+    },
+
+    "guard": {
+      "manualTaskOnly": true,
+      "rejectCycleTask": true,
+      "rejectResidentTask": true,
+      "rejectTemporaryTask": true,
+      "rejectTriggeredTask": true,
     },
 
   },

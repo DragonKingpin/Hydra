@@ -38,6 +38,10 @@ public class GrpcAppointServer implements AppointNodus {
         }
 
         builder.keepAliveTimeout( config.getKeepAliveTimeoutSeconds(), TimeUnit.SECONDS );
+
+        if ( config.getPermitKeepAliveTimeSeconds() > 0 ) {
+            builder.permitKeepAliveTime( config.getPermitKeepAliveTimeSeconds(), TimeUnit.SECONDS );
+        }
         builder.permitKeepAliveWithoutCalls( config.isPermitKeepAliveWithoutCalls() );
         builder.maxInboundMessageSize( config.getMaxInboundMessageSize() );
         builder.maxInboundMetadataSize( config.getMaxInboundMetadataSize() );

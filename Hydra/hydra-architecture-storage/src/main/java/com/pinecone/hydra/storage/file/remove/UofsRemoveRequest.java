@@ -8,6 +8,16 @@ import java.util.List;
 
 public class UofsRemoveRequest implements Pinenut {
     protected final List<String> mSourcePaths = new ArrayList<>();
+    private ParentPruneMode pruneMode = ParentPruneMode.KEEP;
+
+    public ParentPruneMode getPruneMode() {
+        return this.pruneMode;
+    }
+
+    public void setPruneMode( ParentPruneMode mode ) {
+        this.pruneMode = java.util.Objects.requireNonNull( mode );
+    }
+
     protected GUID mOperatorGuid;
     protected String mszExtConfig;
 

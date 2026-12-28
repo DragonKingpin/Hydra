@@ -6,6 +6,10 @@ import com.pinecone.hydra.storage.file.entity.ElementNode;
 
 public interface ExternalFileObject extends ElementNode {
 
+    default ResolvedStorageContext storageContext() {
+        return null;
+    }
+
     URI toURI();
 
     @Override

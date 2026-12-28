@@ -1,5 +1,18 @@
 package com.pinecone.hydra.storage.volume;
 
+import com.pinecone.hydra.storage.volume.medium.MediumUnavailableException;
+import java.util.LinkedHashMap;
+import java.io.UncheckedIOException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.HashSet;
+import java.util.Set;
+import com.pinecone.hydra.storage.StorageRoot;
+
+import com.pinecone.hydra.storage.volume.capacity.DirectCapacity;
+import com.pinecone.hydra.storage.file.source.FileMasterManipulator;
+import com.pinecone.hydra.storage.file.fat.io.LinearVolumeSpaceAllocator;
+import com.pinecone.hydra.storage.file.fat.source.FileChunkLocationManipulator;
+import com.pinecone.hydra.storage.file.fat.io.VolumeSpaceAllocator;
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.hydra.storage.file.fat.entity.FileChunkLocation;
 import com.pinecone.hydra.storage.file.fat.entity.FileChunkLocationType;
@@ -57,16 +70,40 @@ import java.nio.ByteBuffer;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
 public class UniformVolumeManager implements VolumeManager {
+    private volatile DirectCapacity mCapacity;
+
+    public synchronized DirectCapacity capacity( FileMasterManipulator store ) {
+        if ( this.mCapacity == null ) {
+            this.mCapacity = new DirectCapacity( store, this );
+        }
+        return this.mCapacity;
+    }
+
+    public boolean accountsDirect( Volume volume ) {
+        return this.mCapacity != null && volume instanceof ObjectSimpleVolume;
+    }
+
+    private VolumeSpaceAllocator mAllocator;
+
+    @Override
+    public synchronized VolumeSpaceAllocator allocator(
+            FileChunkLocationManipulator locations ) {
+        if ( this.mAllocator == null ) {
+            this.mAllocator = new LinearVolumeSpaceAllocator( locations );
+        }
+        return this.mAllocator;
+    }
+
     protected final Map<GUID, PhysicalAccessor> mPhysicalAccessors;
     protected final Map<GUID, Volume>           mVolumes;
     protected VolumeManipulator                 mVolumeManipulator;
+    private VolumeMasterManipulator mRetirementStore;
     protected VolumePhysicalManipulator         mPhysicalManipulator;
     protected VolumePhysicalSupportTraitManipulator mPhysicalSupportTraitManipulator;
     protected StorageSupportTypeProvider          mStorageSupportTypeProvider;
@@ -77,8 +114,8 @@ public class UniformVolumeManager implements VolumeManager {
     protected VolumeConfig                      mConfig;
 
     public UniformVolumeManager() {
-        this.mPhysicalAccessors = new LinkedHashMap<>();
-        this.mVolumes           = new LinkedHashMap<>();
+        this.mPhysicalAccessors = new ConcurrentHashMap<>();
+        this.mVolumes           = new ConcurrentHashMap<>();
         this.mConfig            = new KernelVolumeConfig();
         this.mStorageSupportTypeProvider = new KernelStorageSupportTypeProvider();
     }
@@ -135,6 +172,7 @@ public class UniformVolumeManager implements VolumeManager {
     public UniformVolumeManager( KOIMappingDriver driver, VolumeConfig config ) {
         this( config );
         VolumeMasterManipulator masterManipulator = (VolumeMasterManipulator) driver.getMasterManipulator();
+        this.mRetirementStore = masterManipulator;
         this.mVolumeManipulator = masterManipulator.getVolumeManipulator();
         this.mPhysicalManipulator = masterManipulator.getPhysicalManipulator();
         this.mPhysicalSupportTraitManipulator = masterManipulator.getPhysicalSupportTraitManipulator();
@@ -189,7 +227,7 @@ public class UniformVolumeManager implements VolumeManager {
     }
 
     @Override
-    public void persistPhysical( VolumePhysical physical ) {
+    public synchronized void persistPhysical( VolumePhysical physical ) {
         if ( this.mPhysicalManipulator == null ) {
             return;
         }
@@ -198,6 +236,7 @@ public class UniformVolumeManager implements VolumeManager {
         }
         else {
             this.mPhysicalManipulator.update( physical );
+            this.invalidatePhysical( physical.getGuid() );
         }
     }
 
@@ -367,6 +406,10 @@ public class UniformVolumeManager implements VolumeManager {
         if ( !( volume instanceof ObjectVolume ) ) {
             throw new IllegalArgumentException( "Volume is not object-addressable: " + location.getVolumeGuid() );
         }
+        if ( this.accountsDirect( volume ) ) {
+            this.mCapacity.release( location );
+            return;
+        }
         String objectKey = location.getObjectKey();
         if ( objectKey != null && !objectKey.isBlank() ) {
             ( (ObjectVolume) volume ).deleteObject( objectKey );
@@ -432,8 +475,79 @@ public class UniformVolumeManager implements VolumeManager {
 
     @Override
     public Volume loadVolume( GUID guid ) throws IOException {
+        Volume cached = this.mVolumes.get( guid );
+        if ( cached != null ) {
+            verifyVolume( cached );
+            return cached;
+        }
+        return this.loadUncached( guid );
+    }
+
+    private synchronized Volume loadUncached( GUID guid ) throws IOException {
+        if ( !this.mLoading.add( guid ) ) {
+            throw new IOException( "Cyclic volume tree: " + guid );
+        }
+        try {
+            return this.openVolume( guid );
+        }
+        finally {
+            this.mLoading.remove( guid );
+        }
+    }
+
+    private final Set<GUID> mLoading = new HashSet<>();
+
+    private void invalidatePhysical( GUID id ) {
+        PhysicalAccessor previous = this.mPhysicalAccessors.remove( id );
+        if ( previous == null ) {
+            return;
+        }
+        this.mVolumes.values().removeIf( volume -> usesPhysical( volume, id ) );
+        try {
+            previous.close();
+        }
+        catch ( IOException failure ) {
+            throw new UncheckedIOException( failure );
+        }
+    }
+
+    private static List<VolumeExtent> members( Volume volume ) {
+        if ( volume instanceof StripedVolume ) {
+            return ( (StripedVolume) volume ).getMembers();
+        }
+        return ( (SpannedVolume) volume ).getExtents();
+    }
+
+    private static boolean usesPhysical( Volume volume, GUID id ) {
+        if ( volume instanceof SimpleVolume ) {
+            return id.equals( ( (SimpleVolume) volume ).getBackingExtent().getPhysicalGuid() );
+        }
+        return members( volume ).stream().anyMatch( item -> usesPhysical( item.getChildVolume(), id ) );
+    }
+
+    private static void verifyVolume( Volume volume ) throws IOException {
+        if ( volume instanceof SimpleVolume ) {
+            PhysicalAccessor physical = ( (SimpleVolume) volume ).getBackingExtent().getPhysicalAccessor();
+            physical.verifyMedium();
+            if ( physical instanceof LocalObjectDirectoryPhysicalAccessor
+                    && ( volume.getObjectRoot() == null || !Paths.get( volume.getObjectRoot() ).normalize().equals(
+                    ( (LocalObjectDirectoryPhysicalAccessor) physical ).getRootPath().normalize() ) ) ) {
+                throw new IOException( "Logical OBJECT root differs from physical root." );
+            }
+            return;
+        }
+        if ( members( volume ).isEmpty() ) {
+            throw new IOException( "Volume has no members: " + volume.getGuid() );
+        }
+        for ( VolumeExtent member : members( volume ) ) {
+            verifyVolume( member.getChildVolume() );
+        }
+    }
+
+    private Volume openVolume( GUID guid ) throws IOException {
         Volume cachedVolume = this.mVolumes.get( guid );
         if ( cachedVolume != null ) {
+            verifyVolume( cachedVolume );
             return cachedVolume;
         }
         if ( this.mVolumeManipulator == null || this.mExtentManipulator == null ) {
@@ -442,6 +556,9 @@ public class UniformVolumeManager implements VolumeManager {
         VolumeRecord record = this.mVolumeManipulator.get( guid );
         if ( record == null ) {
             throw new IllegalArgumentException( "Volume record not found: " + guid );
+        }
+        if ( VolumeStatus.DELETED.name().equals( record.getStatus() ) ) {
+            throw new IllegalStateException( "Cannot open retired logical volume: " + guid );
         }
         VolumeType volumeType = VolumeType.valueOf( record.getVolumeType() );
         List<VolumeExtent> extents = this.mExtentManipulator.listByParentGuid( guid );
@@ -462,6 +579,7 @@ public class UniformVolumeManager implements VolumeManager {
                     volume = new TitanBlockSimpleVolume( record.getGuid(), record.getName(), extent );
                 }
                 this.applyRecord( volume, record );
+                verifyVolume( volume );
                 this.registerVolume( volume );
                 return volume;
             }
@@ -470,22 +588,24 @@ public class UniformVolumeManager implements VolumeManager {
                         ? new TitanObjectSpannedVolume( record.getGuid(), record.getName() )
                         : new TitanBlockSpannedVolume( record.getGuid(), record.getName() );
                 this.applyRecord( volume, record );
-                this.registerVolume( volume );
                 for ( VolumeExtent extent : extents ) {
                     extent.setChildVolume( this.loadVolume( extent.getChildGuid() ) );
                     volume.addExtent( extent );
                 }
+                verifyVolume( volume );
+                this.registerVolume( volume );
                 return volume;
             }
             case STRIPED: {
                 long stripeUnit = record.getStripeUnit() == null ? 0L : record.getStripeUnit();
                 StripedVolume volume = new TitanStripedVolume( record.getGuid(), record.getName(), stripeUnit );
                 this.applyRecord( volume, record );
-                this.registerVolume( volume );
                 for ( VolumeExtent extent : extents ) {
                     extent.setChildVolume( this.loadVolume( extent.getChildGuid() ) );
                     volume.addMember( extent );
                 }
+                verifyVolume( volume );
+                this.registerVolume( volume );
                 return volume;
             }
             default: {
@@ -571,36 +691,21 @@ public class UniformVolumeManager implements VolumeManager {
     }
 
     @Override
-    public void retireVolume( GUID guid ) {
-        this.requireVolumeManipulator();
-        this.requireExtentManipulator();
-        VolumeRecord record = this.affirmVolumeRecord( guid );
-        record.setStatus( VolumeStatus.DELETED.name() );
-        this.mVolumeManipulator.update( record );
-        this.mExtentManipulator.removeByParentGuid( guid );
-        Volume cachedVolume = this.mVolumes.get( guid );
-        this.emitVolumeEvent( cachedVolume, "VOLUME_DELETED", "SUCCESS", "{\"guid\":\"" + guid + "\"}" );
+    public synchronized void retireVolume( GUID guid ) {
+        if ( this.mRetirementStore == null ) {
+            throw new IllegalStateException( "Volume retirement requires a transactional storage driver." );
+        }
+        this.mRetirementStore.retireVolume( guid );
         this.mVolumes.remove( guid );
     }
 
     @Override
-    public void retirePhysical( GUID physicalGuid ) {
-        this.requirePhysicalManipulator();
-        VolumePhysical physical = this.affirmPhysicalRecord( physicalGuid );
-        long referenceCount = this.countPhysicalReferences( physicalGuid );
-        if ( referenceCount > 0L ) {
-            throw new IllegalStateException( "Physical volume is still referenced by logical volumes: " + physicalGuid );
+    public synchronized void retirePhysical( GUID physicalGuid ) {
+        if ( this.mRetirementStore == null ) {
+            throw new IllegalStateException( "Physical retirement requires a transactional storage driver." );
         }
-        physical.setStatus( VolumePhysicalStatus.DELETED );
-        this.mPhysicalManipulator.update( physical );
-        if ( this.mPhysicalSupportTraitManipulator != null ) {
-            VolumePhysicalSupportTrait trait = this.mPhysicalSupportTraitManipulator.getByPhysicalGuid( physicalGuid );
-            if ( trait != null ) {
-                trait.setStatus( "DELETED" );
-                this.mPhysicalSupportTraitManipulator.update( trait );
-            }
-        }
-        this.mPhysicalAccessors.remove( physicalGuid );
+        this.mRetirementStore.retirePhysical( physicalGuid );
+        this.invalidatePhysical( physicalGuid );
     }
 
     @Override
@@ -701,9 +806,13 @@ public class UniformVolumeManager implements VolumeManager {
     }
 
     @Override
-    public void persistPhysicalSupportTrait( VolumePhysicalSupportTrait trait ) {
+    public synchronized void persistPhysicalSupportTrait( VolumePhysicalSupportTrait trait ) {
         if ( this.mPhysicalSupportTraitManipulator == null ) {
             throw new IllegalStateException( "Volume physical support trait manipulator is not ready." );
+        }
+        if ( this.mRetirementStore != null
+                && this.affirmPhysicalRecord( trait.getPhysicalGuid() ).getStatus() == VolumePhysicalStatus.DELETED ) {
+            throw new IllegalStateException( "Retired physical volume cannot accept support traits." );
         }
         if ( trait.getGuid() == null || this.mPhysicalSupportTraitManipulator.get( trait.getGuid() ) == null ) {
             this.mPhysicalSupportTraitManipulator.insert( trait );
@@ -713,12 +822,31 @@ public class UniformVolumeManager implements VolumeManager {
     }
 
     @Override
-    public void persistVolume( Volume volume ) {
+    public synchronized void persistVolume( Volume volume ) {
         if ( this.mVolumeManipulator == null ) {
             return;
         }
         VolumeRecord record = VolumeRecord.fromVolume( volume );
-        if ( this.mVolumeManipulator.get( volume.getGuid() ) == null ) {
+        if ( this.mRetirementStore != null ) {
+            if ( volume instanceof SimpleVolume ) {
+                GUID physical = ( (SimpleVolume) volume ).getBackingExtent().getPhysicalGuid();
+                if ( this.affirmPhysicalRecord( physical ).getStatus() == VolumePhysicalStatus.DELETED ) {
+                    throw new IllegalStateException( "Physical volume has retired: " + physical );
+                }
+            }
+            else {
+                for ( VolumeExtent member : members( volume ) ) {
+                    if ( VolumeStatus.DELETED.name().equals( this.affirmVolumeRecord( member.getChildGuid() ).getStatus() ) ) {
+                        throw new IllegalStateException( "Member volume has retired: " + member.getChildGuid() );
+                    }
+                }
+            }
+        }
+        VolumeRecord existing = this.mVolumeManipulator.get( volume.getGuid() );
+        if ( existing != null && VolumeStatus.DELETED.name().equals( existing.getStatus() ) ) {
+            throw new IllegalStateException( "Cannot reattach extents to a retired volume: " + volume.getGuid() );
+        }
+        if ( existing == null ) {
             this.mVolumeManipulator.insert( record );
         }
         else {
@@ -770,6 +898,10 @@ public class UniformVolumeManager implements VolumeManager {
             return archVolume.getCommittedBytes();
         }
         long committedBytes = physicalAccessor.getCommittedBytes();
+        if ( this.accountsDirect( volume ) ) {
+            this.mCapacity.reconcile( volume.getGuid(), committedBytes );
+            return committedBytes;
+        }
         archVolume.setCommittedBytes( committedBytes );
         VolumeAllocationMode beforeMode = archVolume.getAllocationMode();
         if (
@@ -923,9 +1055,15 @@ public class UniformVolumeManager implements VolumeManager {
         }
     }
 
-    protected PhysicalAccessor loadPhysicalAccessor( GUID physicalGuid, VolumeRecord volumeRecord ) throws IOException {
+    protected synchronized PhysicalAccessor loadPhysicalAccessor( GUID physicalGuid, VolumeRecord volumeRecord ) throws IOException {
         PhysicalAccessor cachedAccessor = this.mPhysicalAccessors.get( physicalGuid );
         if ( cachedAccessor != null ) {
+            cachedAccessor.verifyMedium();
+            if ( cachedAccessor instanceof LocalFilePhysicalAccessor && volumeRecord != null
+                    && VolumeAllocationMode.THICK.name().equals( volumeRecord.getAllocationMode() )
+                    && cachedAccessor.getCommittedBytes() < cachedAccessor.getCapacity() ) {
+                throw new IOException( "Truncated thick BLOCK: " + physicalGuid );
+            }
             return cachedAccessor;
         }
         if ( this.mPhysicalManipulator == null ) {
@@ -934,6 +1072,9 @@ public class UniformVolumeManager implements VolumeManager {
         VolumePhysical physical = this.mPhysicalManipulator.get( physicalGuid );
         if ( physical == null ) {
             throw new IllegalArgumentException( "Physical record not found: " + physicalGuid );
+        }
+        if ( physical.getStatus() != VolumePhysicalStatus.READY ) {
+            throw new MediumUnavailableException( "Physical volume is not READY: " + physicalGuid, null );
         }
         PhysicalAccessor accessor;
         VolumeAllocationMode allocationMode = volumeRecord != null && volumeRecord.getAllocationMode() != null
@@ -951,6 +1092,10 @@ public class UniformVolumeManager implements VolumeManager {
         this.validatePhysicalSupport( physical );
         if ( physical.getPhysicalType() == VolumePhysicalType.BLOCK ) {
             this.assertBuiltinSupportType( physical, BuiltinStorageSupportType.TITAN_BLOCK );
+            if ( java.nio.file.Files.size( Paths.get( this.requireRootPath( physical ) ) )
+                    < physical.getCommittedBytes() ) {
+                throw new IOException( "BLOCK is shorter than committed usage: " + physicalGuid );
+            }
             accessor = new LocalFilePhysicalAccessor(
                     physical.getGuid(),
                     physical.getName(),
@@ -1065,11 +1210,7 @@ public class UniformVolumeManager implements VolumeManager {
     }
 
     protected String requireRootPath( VolumePhysical physical ) {
-        if ( physical.getRootPath() == null || physical.getRootPath().isBlank() ) {
-            throw new IllegalArgumentException(
-                    "Physical rootPath is required for runtime accessor: " + physical.getGuid()
-            );
-        }
+        StorageRoot.requireAbsolute( physical.getRootPath(), "physical.rootPath [" + physical.getGuid() + "]" );
         return physical.getRootPath();
     }
 

@@ -506,7 +506,12 @@ public class GrpcRemoteProcessControlTransport implements RemoteProcessControlTr
     @Override
     public void startRemoteUProcess( long clientId, GUID pid ) throws RemoteProcessServiceRPCException {
         try {
-            this.sendAndAwaitCommandResult( clientId, this.mFrameMapper.processIdFrame( clientId, this.nextGuidString(), RemoteProcessControlFrameType.START_REMOTE_PROCESS, pid ) );
+            CommandResult result = this.sendAndAwaitCommandResult(
+                    clientId, this.mFrameMapper.processIdFrame( clientId, this.nextGuidString(), RemoteProcessControlFrameType.START_REMOTE_PROCESS, pid )
+            );
+            if ( result == null || !result.getSuccess() ) {
+                throw new GrpcRemoteProcessControlException( result == null ? "Empty start result." : result.getMessage() );
+            }
         }
         catch ( Exception e ) {
             throw new RemoteProcessServiceRPCException( e );

@@ -9,6 +9,47 @@ public class S3ObjectInfo implements Pinenut {
     protected String name;
     protected Long size;
     protected String etag;
+    private S3Checksums checksums;
+
+    private String checksumAlgorithm = "SHA256";
+    private String checksumType = "FULL_OBJECT";
+    private String checksumValue;
+
+    public void applyPublicationAttribute( String attribute ) {
+        if ( attribute == null ) {
+            return;
+        }
+        String[] values = attribute.split( ":" );
+        if ( values.length == 4 && this.checksums.value( "SHA256" ).equals( values[0] )
+                && S3Checksums.SUPPORTED.contains( values[1] )
+                && ( "FULL_OBJECT".equals( values[2] ) || "COMPOSITE".equals( values[2] ) )
+                && values[3].matches( "[A-Za-z0-9+/]+=*(?:-[0-9]+)?" ) ) {
+            this.checksumAlgorithm = values[1];
+            this.checksumType = values[2];
+            this.checksumValue = values[3];
+        }
+    }
+
+    public String checksumAlgorithm() {
+        return this.checksumAlgorithm;
+    }
+
+    public String checksumType() {
+        return this.checksumType;
+    }
+
+    public String checksumValue() {
+        return this.checksumValue == null ? this.checksums.value( "SHA256" ) : this.checksumValue;
+    }
+
+    public S3Checksums getChecksums() {
+        return this.checksums;
+    }
+
+    public void setChecksums( S3Checksums checksums ) {
+        this.checksums = checksums;
+    }
+
     protected String contentType;
     protected LocalDateTime lastModified;
     protected boolean folder;

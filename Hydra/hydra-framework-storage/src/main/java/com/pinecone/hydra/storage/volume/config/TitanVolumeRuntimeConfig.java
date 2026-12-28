@@ -14,11 +14,34 @@ public class TitanVolumeRuntimeConfig implements VolumeConfig {
     protected String mChunkFileExtension;
     protected long   mDefaultAllocationUnit;
 
+    private int mnReservationExpirySeconds = VolumeConfig.super.getReservationExpirySeconds();
+
+    @Override
+    public int getReservationExpirySeconds() {
+        return this.mnReservationExpirySeconds;
+    }
+
     public TitanVolumeRuntimeConfig() {
         this( new HashMap<>() );
     }
 
     public TitanVolumeRuntimeConfig( Map<String, Object> config ) {
+        Object section = config.getOrDefault( "capacity", Map.of() );
+        if ( !( section instanceof Map ) ) {
+            throw new IllegalArgumentException( "storage.volume.capacity must be an object." );
+        }
+        Map<?, ?> capacity = (Map<?, ?>) section;
+        if ( capacity.containsKey( "reservationExpirySeconds" ) ) {
+            try {
+                this.mnReservationExpirySeconds = Integer.parseInt( String.valueOf( capacity.get( "reservationExpirySeconds" ) ) );
+            }
+            catch ( NumberFormatException invalid ) {
+                this.mnReservationExpirySeconds = 0;
+            }
+            if ( this.mnReservationExpirySeconds < 1 || this.mnReservationExpirySeconds > 604800 ) {
+                throw new IllegalArgumentException( "storage.volume.capacity.reservationExpirySeconds must be in 1..604800." );
+            }
+        }
         this.mTitanHomeDirectory    = this.stringValue( config, "TitanHomeDirectory", TitanVolumeSchema.TitanHomeDirectory );
         this.mVolumeDataDirectory   = this.stringValue( config, "VolumeDataDirectory", TitanVolumeSchema.VolumeDataDirectory );
         this.mBlockBackingFileName  = this.stringValue( config, "BlockBackingFileName", TitanVolumeSchema.BlockBackingFileName );

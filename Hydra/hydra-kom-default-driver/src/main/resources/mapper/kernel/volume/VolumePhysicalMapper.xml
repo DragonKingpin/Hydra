@@ -55,7 +55,7 @@
             allocation_mode = #{allocationMode},
             allocation_unit = #{allocationUnit},
             ext_config = #{extConfig}
-        WHERE guid = #{guid}
+        WHERE guid = #{guid} AND status != 'DELETED'
     </update>
 
     <select id="get" resultMap="VolumePhysicalMap">

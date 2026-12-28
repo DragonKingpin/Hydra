@@ -1,5 +1,7 @@
 package com.walnut.redstone.ether.shuttle.client;
 
+import java.util.Set;
+
 import com.pinecone.framework.system.prototype.Pinenut;
 import com.walnut.redstone.ether.red.ReservedLabels;
 
@@ -13,6 +15,22 @@ public class RedShuttleClientConfig implements Pinenut {
     protected String mszSecretKey = "redstone";
     protected boolean mbSecure;
     protected long mnPartSize = DefaultPartSize;
+
+    private Set<String> deprecatedBucketIdentifiers = Set.of();
+
+    public Set<String> getDeprecatedBucketIdentifiers() {
+        return this.deprecatedBucketIdentifiers;
+    }
+
+    public void setDeprecatedBucketIdentifiers( Set<String> identifiers ) {
+        Set<String> copy = Set.copyOf( identifiers );
+        for ( String name : copy ) {
+            if ( !name.matches( "[a-z0-9][a-z0-9_-]{1,126}[a-z0-9]" ) || !name.contains( "_" ) ) {
+                throw new IllegalArgumentException( "Invalid deprecatedBucketIdentifiers entry." );
+            }
+        }
+        this.deprecatedBucketIdentifiers = copy;
+    }
 
     public String getDefaultEndpoint() {
         return this.mszDefaultEndpoint;

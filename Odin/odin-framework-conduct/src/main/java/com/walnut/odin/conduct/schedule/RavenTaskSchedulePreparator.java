@@ -382,7 +382,7 @@ public class RavenTaskSchedulePreparator implements TaskSchedulePreparator {
             return;
         }
 
-        InstanceExec exec = new GenericInstanceExec();
+        InstanceExec exec = GenericInstanceExec.create( this.mCentralizedTaskInstrument.getGuidAllocator() );
         exec.setTaskGuid( element.getGuid() );
         exec.setInstanceGuid( instanceGuid );
         exec.setTaskName( instance.getOwnedTask().getName() );

@@ -188,7 +188,7 @@
             `guid`
         FROM `hydra_service_service_node`
         WHERE `name` = #{name}
-        AND `guid` != #{guid}
+        AND `guid` = #{guid}
     </select>
 
     <select id="fetchAllService0" resultMap="ServiceNodeMap">

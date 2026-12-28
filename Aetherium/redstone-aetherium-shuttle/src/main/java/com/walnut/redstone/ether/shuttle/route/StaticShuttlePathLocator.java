@@ -20,6 +20,11 @@ public class StaticShuttlePathLocator implements ShuttlePathLocator {
     @Override
     public ShuttleLocateResult locatePath( String path ) {
         String normalized = this.normalizePath( path );
+        if ( "/".equals( normalized ) ) {
+            ShuttleLocateResult root = this.object( normalized, null, "", "", this.resolveTarget( normalized ) );
+            root.setRewrittenPath( normalized );
+            return root;
+        }
         if ( this.isKernelNamespacePath( normalized ) ) {
             return this.kernel( normalized, null );
         }
@@ -28,7 +33,7 @@ public class StaticShuttlePathLocator implements ShuttlePathLocator {
         String key = this.key( normalized );
         ShuttleTargetConfig target = this.resolveTarget( normalized );
         ShuttleLocateResult ret = this.object( normalized, null, bucket, key, target );
-        ret.setRewrittenPath( normalized );
+        ret.setRewrittenPath( path.startsWith( "/" ) ? path : "/" + path );
         return ret;
     }
 
@@ -142,7 +147,7 @@ public class StaticShuttlePathLocator implements ShuttlePathLocator {
     protected String key( String path ) {
         String value = this.normalizePath( path );
         int next = value.indexOf( "/", 1 );
-        return next < 0 ? "" : this.s3PathStyleResolver.normalizeKey( value.substring( next + 1 ) );
+        return next < 0 ? "" : this.s3PathStyleResolver.decodePath( value.substring( next + 1 ) );
     }
 
     protected String normalizePath( String path ) {

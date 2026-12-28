@@ -111,7 +111,7 @@ public class KernelTaskInstanceLifecycleExaminer implements TaskInstanceLifecycl
     }
 
     protected InstanceExec directExecution( InstanceEntry entry ) {
-        InstanceExec exec = new GenericInstanceExec();
+        InstanceExec exec = GenericInstanceExec.create( this.mGuidAllocator );
         exec.setTaskGuid( entry.getTaskGuid() );
         exec.setInstanceGuid( entry.getGuid() );
         exec.setTaskName( entry.getTaskName() );

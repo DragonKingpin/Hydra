@@ -15,6 +15,24 @@ import java.util.List;
 @Mapper
 @IbatisDataAccessObject
 public interface VolumeMapper extends VolumeManipulator {
+    String lockVolume( @Param("guid") GUID guid );
+
+    String lockPhysical( @Param("guid") GUID guid );
+
+    int retireVolume( @Param("guid") GUID guid );
+
+    int retirePhysical( @Param("guid") GUID guid );
+
+    void retireSupportTrait( @Param("guid") GUID guid );
+
+    void abortPendingFreeIntents( @Param("guid") GUID guid );
+
+    void recordRetirement(
+            @Param("volume") GUID volume,
+            @Param("physical") GUID physical,
+            @Param("type") String type
+    );
+
     @Override
     void insert( VolumeRecord volumeRecord );
 

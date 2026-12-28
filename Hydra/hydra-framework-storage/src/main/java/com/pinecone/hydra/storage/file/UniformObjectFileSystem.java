@@ -1,13 +1,16 @@
 package com.pinecone.hydra.storage.file;
 
+import com.pinecone.hydra.system.ko.kom.lookup.ChildNameLookup;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiConsumer;
 
 import com.pinecone.framework.system.Nullable;
 import com.pinecone.framework.system.executum.Processum;
@@ -23,6 +26,8 @@ import com.pinecone.hydra.storage.bucket.BucketPathCacheManipulator;
 import com.pinecone.hydra.storage.bucket.BucketResolver;
 import com.pinecone.hydra.storage.bucket.TitanBucketInstrument;
 import com.pinecone.hydra.storage.bucket.purge.BucketPurgeProgressListener;
+import com.pinecone.hydra.storage.file.remove.ParentPruneMode;
+import com.pinecone.hydra.storage.file.remove.ParentPruning;
 import com.pinecone.hydra.storage.bucket.purge.BucketPurgeReport;
 import com.pinecone.hydra.storage.bucket.purge.GenericBucketPurgeExecutor;
 import com.pinecone.ulf.util.guid.GUIDs;
@@ -39,6 +44,7 @@ import com.pinecone.hydra.storage.file.external.ExternalFileSystemInstrument;
 import com.pinecone.hydra.storage.file.external.ExternalFile;
 import com.pinecone.hydra.storage.file.external.ExternalFolder;
 import com.pinecone.hydra.storage.file.external.NativeExternalFileChannel;
+import com.pinecone.hydra.storage.file.mutation.FileMutationObserver;
 import com.pinecone.hydra.storage.file.external.TitanExternalFileSystemInstrument;
 import com.pinecone.hydra.storage.file.entity.FSNodeAllotment;
 import com.pinecone.hydra.storage.file.entity.FileNode;
@@ -56,6 +62,7 @@ import com.pinecone.hydra.storage.file.fat.entity.FileChunkLocation;
 import com.pinecone.hydra.storage.file.fat.io.FatChunkStore;
 import com.pinecone.hydra.storage.file.fat.io.FatFileStore;
 import com.pinecone.hydra.storage.file.fat.io.LinearVolumeSpaceAllocator;
+import com.pinecone.hydra.storage.volume.UniformVolumeManager;
 import com.pinecone.hydra.storage.file.fat.io.TitanFatChunkStore;
 import com.pinecone.hydra.storage.file.fat.io.TitanFatFileStore;
 import com.pinecone.hydra.storage.file.fat.io.VolumeSpaceAllocator;
@@ -111,6 +118,21 @@ import com.pinecone.slime.map.indexable.IndexableMapQuerier;
  *  *****************************************************************************************
  */
 public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFileSystem {
+    private volatile FileMutationObserver mObserver = FileMutationObserver.DISABLED;
+
+    @Override
+    public FileMutationObserver mutations() {
+        return this.mObserver;
+    }
+
+    @Override
+    public synchronized void registerMutationObserver( FileMutationObserver observer ) {
+        if ( observer != FileMutationObserver.DISABLED && this.mObserver != FileMutationObserver.DISABLED && observer != this.mObserver ) {
+            throw new IllegalStateException( "A file mutation observer is already active." );
+        }
+        this.mObserver = observer;
+    }
+
     protected FileMasterManipulator                   fileMasterManipulator;
     protected FileManipulator                         fileManipulator;
     protected FolderManipulator                       folderManipulator;
@@ -133,12 +155,26 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
             String name, IndexableMapQuerier<String, String > globalPathGuidCacheQuerier,
             FileSystemConfig fileSystemConfig, @Nullable GuidAllocator guidAllocator
     ) {
+        this( superiorProcess, masterManipulator, parent, name, globalPathGuidCacheQuerier, fileSystemConfig, guidAllocator, false );
+    }
+
+    /** A storage host supplies its volume manager after all UOFS instruments are built. */
+    public static UniformObjectFileSystem forStorageHost( KOIMappingDriver driver, FileSystemConfig config ) {
+        return new UniformObjectFileSystem( driver.getSuperiorProcess(), driver.getMasterManipulator(), null,
+                KOMFileSystem.class.getSimpleName(), null, config, null, true );
+    }
+
+    private UniformObjectFileSystem(
+            Processum superiorProcess, KOIMasterManipulator masterManipulator, KOMFileSystem parent,
+            String name, IndexableMapQuerier<String, String> globalPathGuidCacheQuerier,
+            FileSystemConfig fileSystemConfig, GuidAllocator guidAllocator, boolean hosted
+    ) {
         super( superiorProcess, masterManipulator, fileSystemConfig, parent, name, guidAllocator );
 
         this.initCore( masterManipulator );
         this.initInstrumentEtManipulators();
         this.initFatChunkInstrument();
-        this.initJournalInstrument();
+        this.initJournalInstrument( hosted );
         this.initSelectors();
         this.initMisc( globalPathGuidCacheQuerier );
     }
@@ -193,7 +229,8 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
         this.folderManipulator              = this.fileMasterManipulator.getFolderManipulator();
         this.symbolicManipulator            = this.fileMasterManipulator.getSymbolicManipulator();
         this.fileChildManipulator           = this.fileMasterManipulator.getFileChildManipulator();
-        this.bucketInstrument               = new TitanBucketInstrument( this.fileMasterManipulator.getBucketManipulator() );
+        this.bucketInstrument               = new TitanBucketInstrument( this.fileMasterManipulator,
+                this.getConfig().getDeprecatedBucketIdentifiers() );
         this.bucketResolver                 = new BucketResolver( this.bucketInstrument );
     }
 
@@ -205,7 +242,7 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
         );
     }
 
-    private void initJournalInstrument() {
+    private void initJournalInstrument( boolean hosted ) {
         if ( !this.getConfig().isJournalEnabled() ) {
             this.journalInstrument = null;
             return;
@@ -215,7 +252,7 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
                 this.fileMasterManipulator.getJournalItemManipulator(),
                 this.getGuidAllocator()
         );
-        if ( this.getConfig().isJournalAutoRecoveryEnabled() ) {
+        if ( !hosted && this.getConfig().isJournalAutoRecoveryEnabled() ) {
             new TitanJournalRecoveryInstrument(
                     this.journalInstrument,
                     this.fileMasterManipulator.getJournalManipulator(),
@@ -228,18 +265,19 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
     }
 
     private void initSelectors() {
+        ChildNameLookup lookup = ChildNameLookup.from( this.fileMasterManipulator.getSkeletonMasterManipulator() );
         this.pathSelector = new StandardPathSelector(
                 this.pathResolver, this.imperialTree, this.folderManipulator, new GUIDNameManipulator[] {
                         this.fileManipulator,
                         this.symbolicManipulator
-                }
+                }, lookup
         );
         this.symbolicPathResolver = new TitanUofsSymbolicPathResolver(
                 this.pathResolver,
                 this.imperialTree,
                 this.symbolicManipulator,
                 this.getConfig().getPathNameSeparator(),
-                new UofsSymbolicResolveConfig( this.getConfig().getSymbolicReparseMaxDepth() )
+                new UofsSymbolicResolveConfig( this.getConfig().getSymbolicReparseMaxDepth() ), lookup
         );
         // ReparseKOM must be constructed after pathSelector.
         this.mReparseKOM = new GenericReparseKOMTreeAddition( this );
@@ -431,11 +469,11 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
         return query.getAscending() ? comparator : comparator.reversed();
     }
 
-    protected java.time.LocalDateTime externalChildCreateTime( FileTreeNode node ) {
+    protected LocalDateTime externalChildCreateTime( FileTreeNode node ) {
         return node instanceof ElementNode ? ( (ElementNode) node ).getCreateTime() : null;
     }
 
-    protected java.time.LocalDateTime externalChildUpdateTime( FileTreeNode node ) {
+    protected LocalDateTime externalChildUpdateTime( FileTreeNode node ) {
         return node instanceof ElementNode ? ( (ElementNode) node ).getUpdateTime() : null;
     }
 
@@ -557,9 +595,11 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
     }
 
     protected void removeExternalSymbolicMetadata( GUID guid ) {
-        this.imperialTree.purge( guid );
-        this.fileMasterManipulator.getExternalSymbolicManipulator().remove( guid );
-        this.imperialTree.removeCachePath( guid );
+        try ( var ignored = this.mutations().changingMount( guid ) ) {
+            this.imperialTree.purge( guid );
+            this.fileMasterManipulator.getExternalSymbolicManipulator().remove( guid );
+            this.imperialTree.removeCachePath( guid );
+        }
     }
 
     protected void unlinkMetadata( GUID parentGuid, GUID childGuid ) {
@@ -572,7 +612,9 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
 
     protected void deleteFileIndex( FileNode fileNode ) {
         if ( fileNode != null ) {
-            this.deleteFileChunks( fileNode.getGuid() );
+            try ( var ignored = this.mutations().beforeMutation( fileNode ) ) {
+                this.deleteFileChunks( fileNode.getGuid() );
+            }
         }
     }
 
@@ -587,9 +629,13 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
 
     protected FatFileStore newFatFileStore( FileNode fileNode, VolumeManager volumeManager ) {
         FatChunkStore chunkStore = new TitanFatChunkStore( volumeManager );
-        VolumeSpaceAllocator allocator = new LinearVolumeSpaceAllocator(
-                this.fileMasterManipulator.getFileChunkLocationManipulator()
-        );
+        VolumeSpaceAllocator allocator;
+        if ( volumeManager instanceof UniformVolumeManager ) {
+            allocator = volumeManager.allocator( this.fileMasterManipulator.getFileChunkLocationManipulator() );
+        }
+        else {
+            allocator = new LinearVolumeSpaceAllocator( this.fileMasterManipulator.getFileChunkLocationManipulator() );
+        }
         GUID writeVolumeGuid = this.resolveWriteVolumeGuid( fileNode );
         return new TitanFatFileStore(
                 this,
@@ -619,7 +665,7 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
         List<GUID> nameSpaceNodes = this.fileManipulator.dumpGuid();
         List<GUID> confNodes      = this.folderManipulator.dumpGuid();
         ArrayList<TreeNode> treeNodes = new ArrayList<>();
-        for (GUID guid : nameSpaceNodes){
+        for ( GUID guid : nameSpaceNodes ) {
             TreeNode treeNode = this.get(guid);
             treeNodes.add(treeNode);
         }
@@ -635,6 +681,20 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
     }
 
     protected FileTreeNode affirmTreeNodeByPath( String path, Class<? > cnSup, Class<? > nsSup, GUID bucketGuid ) {
+        return this.affirmTreeNodeByPath( path, cnSup, nsSup, bucketGuid, null );
+    }
+
+    @Override
+    public Folder affirmPublicationParent( String path, GUID bucket, BiConsumer<String, Folder> created ) {
+        FileTreeNode node = this.affirmTreeNodeByPath( path, null, GenericFolder.class, bucket, created );
+        if ( node instanceof Folder ) {
+            return (Folder) node;
+        }
+        return null;
+    }
+
+    private FileTreeNode affirmTreeNodeByPath( String path, Class<?> cnSup, Class<?> nsSup, GUID bucketGuid,
+                                               BiConsumer<String, Folder> created ) {
         List<String> parts = this.pathResolver.resolvePathParts( path );
         String currentPath = "";
         GUID parentGuid = GUIDs.Dummy128();
@@ -666,6 +726,9 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
                     GUID guid = this.put(folder);
                     if ( i != 0 ){
                         this.affirmOwnedNode( parentGuid, guid );
+                        if ( created != null ) {
+                            created.accept( currentPath, folder );
+                        }
                         parentGuid = guid;
                     }
                     else {
@@ -676,7 +739,11 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
                 }
             }
             else {
+                if ( created != null && ( !( node instanceof Folder ) || !bucketGuid.equals( ( (Folder) node ).getBucketGuid() ) ) ) {
+                    throw new IllegalStateException( "Publication path crossed a storage boundary." );
+                }
                 parentGuid = node.getGuid();
+                ret = node;
             }
         }
 
@@ -784,6 +851,43 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
             bucket = this.bucketInstrument.getByBucketIdentifier( root );
         }
         return bucket == null ? null : bucket.getGuid();
+    }
+
+    @Override
+    public void removeRegularFile( String path, GUID expected, VolumeManager volumes ) {
+        String normalized;
+        if ( path.startsWith( "/" ) ) {
+            normalized = path.substring( 1 );
+        }
+        else {
+            normalized = path;
+        }
+        GUID direct = this.queryDirectGUIDByPath( normalized );
+        if ( !expected.equals( direct ) || !( this.get( direct ) instanceof FileNode ) ) {
+            throw new IllegalArgumentException( "Target must be a directly addressed regular file." );
+        }
+        TreeMasterManipulator master = (TreeMasterManipulator) this.fileMasterManipulator.getSkeletonMasterManipulator();
+        if ( master.getTrieTreeManipulator().fetchParentGuids( direct ).size() != 1 ) {
+            throw new IllegalArgumentException( "Cannot remove a shared file by object name." );
+        }
+        this.invalidateFilePath( normalized, expected );
+        this.remove( direct, volumes );
+    }
+
+    @Override
+    public void removeRegularFile( String path, GUID expected, VolumeManager volumes, ParentPruneMode mode ) {
+        ParentPruning changes = new ParentPruning( this, mode );
+        Runnable removed = changes.beforeUnlink( path );
+        this.removeRegularFile( path, expected, volumes );
+        removed.run();
+        changes.finish();
+    }
+
+    @Override
+    public void invalidateFilePath( String path, GUID guid ) {
+        this.erasePathCache( path );
+        this.erasePathCache( "/" + path );
+        this.imperialTree.removeCachePath( guid );
     }
 
     protected void erasePathCache( String path ) {
@@ -1351,7 +1455,7 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
                 option,
                 volumeManager,
                 fileNode.getBucketGuid(),
-                this.guidAllocator.parse( this.getConfig().getDefaultVolumeGuid() )
+                this.resolveWriteVolumeGuid( fileNode )
         );
     }
 
@@ -1363,9 +1467,13 @@ public class UniformObjectFileSystem extends ArchReparseKOMTree implements KOMFi
             GUID writeVolumeGuid
     ) throws IOException {
         FatChunkStore chunkStore = new TitanFatChunkStore( volumeManager );
-        VolumeSpaceAllocator allocator = new LinearVolumeSpaceAllocator(
-                this.fileMasterManipulator.getFileChunkLocationManipulator()
-        );
+        VolumeSpaceAllocator allocator;
+        if ( volumeManager instanceof UniformVolumeManager ) {
+            allocator = volumeManager.allocator( this.fileMasterManipulator.getFileChunkLocationManipulator() );
+        }
+        else {
+            allocator = new LinearVolumeSpaceAllocator( this.fileMasterManipulator.getFileChunkLocationManipulator() );
+        }
         FatFileStore fileStore = new TitanFatFileStore(
                 this,
                 this.fatChunkInstrument,

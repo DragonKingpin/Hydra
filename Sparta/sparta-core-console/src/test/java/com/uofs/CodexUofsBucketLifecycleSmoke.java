@@ -11,7 +11,6 @@ import com.pinecone.hydra.storage.bucket.BucketInstrument;
 import com.pinecone.hydra.storage.bucket.BucketNodeManipulator;
 import com.pinecone.hydra.storage.bucket.BucketPathCacheManipulator;
 import com.pinecone.hydra.storage.bucket.GenericBucket;
-import com.pinecone.hydra.storage.bucket.TitanBucketInstrument;
 import com.pinecone.hydra.storage.bucket.purge.BucketPurgePhase;
 import com.pinecone.hydra.storage.bucket.purge.BucketPurgeProgress;
 import com.pinecone.hydra.storage.bucket.purge.BucketPurgeReport;
@@ -78,8 +77,8 @@ class CodexUofsBucketLifecycleHydra extends UofsManualHydra {
         String caseName = "bucket-purge-direct-object";
         String seed = context.seed( "01" );
         UofsVolumeFixture fixture = new UofsVolumeFactory( context ).directObjectSimple( caseName, seed );
-        Bucket bucket = this.ensureReadyBucket( context, caseName, fixture.volumeGuid, seed );
         KOMFileSystem fileSystem = context.hydra.createFileSystem( context.fileMappingDriver, fixture.volumeGuid, context.tempFolder );
+        Bucket bucket = this.ensureReadyBucket( fileSystem.bucketInstrument(), caseName, fixture.volumeGuid );
 
         FileNode firstFileNode = UofsSmokeTools.writeFile( fileSystem, fixture, "root@" + caseName + "/purge/a/avatar.png", context.sourceFile );
         FileNode secondFileNode = UofsSmokeTools.writeFile( fileSystem, fixture, "root@" + caseName + "/purge/b/avatar.png", context.sourceFile );
@@ -94,7 +93,7 @@ class CodexUofsBucketLifecycleHydra extends UofsManualHydra {
         this.assertTrue( !report.getFailed(), "purge bucket report should not fail" );
         this.assertTrue( BucketPurgePhase.DONE == report.getPhase(), "purge bucket report should finish with DONE" );
         this.assertTrue( this.hasProgressPhase( progresses, BucketPurgePhase.DONE ), "purge bucket listener should receive DONE" );
-        this.assertBucketStatus( context, bucket.getGuid(), "DELETED" );
+        this.assertBucketStatus( fileSystem, bucket.getGuid(), "DELETED" );
         this.assertBucketDataGone( context, fileSystem, bucket.getGuid() );
         for ( File objectFile : objectFiles ) {
             this.assertTrue( !objectFile.exists(), "purge bucket should release object data: " + objectFile.getPath() );
@@ -106,8 +105,8 @@ class CodexUofsBucketLifecycleHydra extends UofsManualHydra {
         String caseName = "bucket-format-direct-object";
         String seed = context.seed( "02" );
         UofsVolumeFixture fixture = new UofsVolumeFactory( context ).directObjectSimple( caseName, seed );
-        Bucket bucket = this.ensureReadyBucket( context, caseName, fixture.volumeGuid, seed );
         KOMFileSystem fileSystem = context.hydra.createFileSystem( context.fileMappingDriver, fixture.volumeGuid, context.tempFolder );
+        Bucket bucket = this.ensureReadyBucket( fileSystem.bucketInstrument(), caseName, fixture.volumeGuid );
 
         FileNode fileNode = UofsSmokeTools.writeFile( fileSystem, fixture, "root@" + caseName + "/format/avatar.png", context.sourceFile );
         List<File> objectFiles = this.captureObjectFiles( fileSystem, fixture, fileNode );
@@ -117,7 +116,7 @@ class CodexUofsBucketLifecycleHydra extends UofsManualHydra {
 
         this.assertTrue( !report.getFailed(), "format bucket report should not fail" );
         this.assertTrue( BucketPurgePhase.DONE == report.getPhase(), "format bucket report should finish with DONE" );
-        this.assertBucketStatus( context, bucket.getGuid(), "READY" );
+        this.assertBucketStatus( fileSystem, bucket.getGuid(), "READY" );
         this.assertBucketDataGone( context, fileSystem, bucket.getGuid() );
         for ( File objectFile : objectFiles ) {
             this.assertTrue( !objectFile.exists(), "format bucket should release object data: " + objectFile.getPath() );
@@ -125,28 +124,18 @@ class CodexUofsBucketLifecycleHydra extends UofsManualHydra {
         Debug.trace( "format bucket verified", bucket.getGuid(), report.getDoneCount(), "/", report.getTotalCount() );
     }
 
-    protected Bucket ensureReadyBucket( UofsSmokeContext context, String bucketName, GUID volumeGuid, String seed ) {
-        BucketInstrument bucketInstrument = this.createBucketInstrument( context );
+    protected Bucket ensureReadyBucket( BucketInstrument bucketInstrument, String bucketName, GUID volumeGuid ) {
         Bucket bucket = bucketInstrument.getByUserIdentifierAndBucket( "root", bucketName );
         if ( bucket == null ) {
-            GUID bucketGuid = GUIDs.GUID128( "01990000-0000-" + seed + "-8000-000000000701" );
-            bucket = new GenericBucket( bucketGuid, "root", bucketName, volumeGuid );
-            bucketInstrument.insert( bucket );
-            Debug.trace( "bucket created", "root@" + bucketName, bucketGuid, "volume", volumeGuid );
-            return bucket;
+            GUID bucketGuid = GUIDs.newGuidAllocator().nextGUID();
+            return bucketInstrument.create( new GenericBucket( bucketGuid, "root", bucketName, volumeGuid ) );
         }
         bucketInstrument.updateVolume( bucket.getGuid(), volumeGuid );
-        bucketInstrument.updateStatus( bucket.getGuid(), "READY" );
         return bucketInstrument.get( bucket.getGuid() );
     }
 
-    protected BucketInstrument createBucketInstrument( UofsSmokeContext context ) {
-        FileMasterManipulator fileMasterManipulator = (FileMasterManipulator) context.fileMappingDriver.getMasterManipulator();
-        return new TitanBucketInstrument( fileMasterManipulator.getBucketManipulator() );
-    }
-
-    protected void assertBucketStatus( UofsSmokeContext context, GUID bucketGuid, String expectedStatus ) {
-        Bucket bucket = this.createBucketInstrument( context ).get( bucketGuid );
+    protected void assertBucketStatus( KOMFileSystem fileSystem, GUID bucketGuid, String expectedStatus ) {
+        Bucket bucket = fileSystem.bucketInstrument().get( bucketGuid );
         this.assertTrue( bucket != null, "bucket should exist: " + bucketGuid );
         this.assertTrue( expectedStatus.equals( bucket.getStatus() ), "bucket status mismatch: " + bucket.getStatus() );
     }

@@ -1,5 +1,6 @@
 package com.pinecone.hydra.system.ko.kom;
 
+import com.pinecone.hydra.system.ko.kom.lookup.ChildNameLookup;
 import java.util.List;
 
 import com.pinecone.framework.util.id.GUID;
@@ -10,7 +11,12 @@ import com.pinecone.hydra.unit.imperium.entity.ReparseLinkNode;
 
 public class ReparseLinkSelector extends MultiFolderPathSelector implements ReparsePointSelector {
     public ReparseLinkSelector( MultiFolderPathSelector pathSelector ) {
-        super( pathSelector.pathResolver, pathSelector.imperialTree, pathSelector.dirManipulators, pathSelector.fileManipulators );
+        super( pathSelector.pathResolver, pathSelector.imperialTree, pathSelector.dirManipulators, pathSelector.fileManipulators, pathSelector.mChildLookup );
+    }
+
+    protected ReparseLinkSelector( PathResolver resolver, ImperialTree tree, GUIDNameManipulator[] dirs,
+                                   GUIDNameManipulator[] files, ChildNameLookup lookup ) {
+        super( resolver, tree, dirs, files, lookup );
     }
 
     public ReparseLinkSelector(PathResolver pathResolver, ImperialTree trieTree, GUIDNameManipulator dirMan, GUIDNameManipulator[] fileMans ) {

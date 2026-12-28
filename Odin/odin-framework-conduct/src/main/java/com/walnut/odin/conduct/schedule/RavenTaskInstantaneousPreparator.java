@@ -207,7 +207,7 @@ public class RavenTaskInstantaneousPreparator implements TaskInstantaneousPrepar
         GUID          instanceGuid  = entry.getGuid();
         int           nSequenceCnt  = entry.getSequenceCnt();
         int           nRetryCnt     = entry.getRetryCnt();
-        InstanceExec  exec          = new GenericInstanceExec();
+        InstanceExec  exec          = GenericInstanceExec.create( this.mCentralizedTaskInstrument.getGuidAllocator() );
         exec.setTaskGuid( entry.getTaskGuid() );
         exec.setInstanceGuid( instanceGuid );
         exec.setTaskName( instance.getOwnedTask().getName() );
@@ -349,11 +349,22 @@ public class RavenTaskInstantaneousPreparator implements TaskInstantaneousPrepar
         LaunchFeature feature = this.prepareLaunchFeature( element, context, bizTimeEpoch );
 
         if ( context.getMode() == TaskInstantaneousMode.Debug ) {
-            feature.setInstanceWriter( ignored -> this.persistDebug( instance, context ) );
+            feature.setInstanceWriter( target -> {
+                if ( context.beforeInsert() != null ) {
+                    context.beforeInsert().accept( target );
+                }
+                this.persistDebug( instance, context );
+            } );
             this.mTaskExecutionLauncher.initializeInstance( instance, feature );
             return new TaskInstantaneousPrepareResult( context, instance );
         }
 
+        if ( context.beforeInsert() != null ) {
+            feature.setInstanceWriter( target -> {
+                context.beforeInsert().accept( target );
+                this.mUniformTaskInstrument.getInstanceInstrument().addInstance( target );
+            } );
+        }
         this.mTaskExecutionLauncher.initializeInstance( instance, feature );
         if ( !this.shouldBypassLineage( context ) ) {
             this.freezeLineage( element, instance, expectTime );

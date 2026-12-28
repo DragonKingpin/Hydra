@@ -1,5 +1,7 @@
 package com.pinecone.hydra.file.ibatis.hydranium;
 
+import org.apache.ibatis.session.SqlSession;
+import com.pinecone.hydra.storage.file.source.CompositionScope;
 import com.pinecone.framework.system.construction.Structure;
 import com.pinecone.hydra.file.ibatis.BucketMapper;
 import com.pinecone.hydra.file.ibatis.ExternalSymbolicMapper;
@@ -11,8 +13,6 @@ import com.pinecone.hydra.file.ibatis.fat.FileChunkMapper;
 import com.pinecone.hydra.file.ibatis.journal.JournalItemMapper;
 import com.pinecone.hydra.file.ibatis.journal.JournalMapper;
 
-import com.pinecone.hydra.storage.bucket.BucketInstrument;
-import com.pinecone.hydra.storage.bucket.TitanBucketInstrument;
 import com.pinecone.hydra.storage.bucket.source.BucketManipulator;
 import com.pinecone.hydra.storage.file.source.ExternalSymbolicManipulator;
 import com.pinecone.hydra.storage.file.source.FileChildManipulator;
@@ -30,6 +30,8 @@ import org.springframework.stereotype.Component;
 
 import javax.annotation.Resource;
 import java.util.Map;
+import java.util.function.Function;
+import com.pinecone.slime.jelly.source.ibatis.IbatisClient;
 
 @Component
 public class FileMasterManipulatorImpl implements FileMasterManipulator {
@@ -71,6 +73,44 @@ public class FileMasterManipulatorImpl implements FileMasterManipulator {
 
     @Resource( type = FileMasterTreeManipulatorImpl.class )
     KOISkeletonMasterManipulator skeletonMasterManipulator;
+
+    private IbatisClient publicationClient;
+
+    public FileMasterManipulatorImpl( KOIMappingDriver driver, IbatisClient client ) {
+        this( driver );
+        this.publicationClient = client;
+    }
+
+    @Override
+    public <T> T bucketTransaction( Function<BucketManipulator, T> action ) {
+        return this.publicationClient.transaction().required( scope -> action.apply( scope.mapper( BucketMapper.class ) ) );
+    }
+
+    @Override
+    public <T> T fileTransaction( Function<FileManipulator, T> action ) {
+        if ( this.publicationClient == null ) {
+            return FileMasterManipulator.super.fileTransaction( action );
+        }
+        return this.publicationClient.transaction().required( scope -> action.apply( scope.mapper( FileMapper.class ) ) );
+    }
+
+    @Override
+    public <T> T compositionTransaction(
+            java.util.function.Function<CompositionScope, T> action ) {
+        try ( SqlSession session = this.publicationClient.openSession( false ) ) {
+            try {
+                T result = action.apply( new CompositionScope(
+                        session.getConnection(), session.getMapper( FileMapper.class ) ) );
+                // The session cannot infer dirtiness from statements on its JDBC connection.
+                session.commit( true );
+                return result;
+            }
+            catch ( RuntimeException | Error failure ) {
+                session.rollback( true );
+                throw failure;
+            }
+        }
+    }
 
     public FileMasterManipulatorImpl() {
 

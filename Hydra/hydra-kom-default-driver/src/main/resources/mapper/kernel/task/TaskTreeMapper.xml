@@ -2,6 +2,29 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.pinecone.hydra.task.ibatis.TaskTreeMapper">
+    <!-- Candidate superset: preserve existing node-level alias semantics and symbolic early stops. -->
+    <select id="lookupChildren" resultType="com.pinecone.framework.util.id.GUID">
+        <![CDATA[
+        SELECT edge.guid FROM hydra_task_namespace_node candidate
+        JOIN hydra_task_node_tree edge ON edge.guid=candidate.guid
+        WHERE candidate.name=#{name} AND edge.parent_guid=#{parent}
+        UNION
+        SELECT edge.guid FROM hydra_task_app_node candidate
+        JOIN hydra_task_node_tree edge ON edge.guid=candidate.guid
+        WHERE candidate.name=#{name} AND edge.parent_guid=#{parent}
+        UNION
+        SELECT edge.guid FROM hydra_task_task_node candidate
+        JOIN hydra_task_node_tree edge ON edge.guid=candidate.guid
+        WHERE candidate.name=#{name} AND edge.parent_guid=#{parent}
+        UNION
+        SELECT edge.guid FROM hydra_task_node_tree alias_edge
+        JOIN hydra_task_node_tree edge ON edge.guid=alias_edge.guid
+        WHERE alias_edge.tag_name=#{name} AND edge.parent_guid=#{parent}
+        LIMIT 2
+        ]]>
+    </select>
+
+
 
     <resultMap id="TaskTreeNodeMap" type="com.pinecone.hydra.unit.imperium.GUIDImperialTrieNode">
         <id     column="id"                 property="enumId"/>

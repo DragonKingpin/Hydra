@@ -1,5 +1,9 @@
 package com.pinecone.hydra.storage.file;
 
+import java.util.List;
+
+import com.pinecone.hydra.storage.bucket.DeprecatedBucketIdentifiers;
+
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.hydra.storage.ArchStorageConfig;
 import com.pinecone.hydra.storage.StorageConstants;
@@ -18,10 +22,27 @@ public class KernelFileSystemConfig extends ArchStorageConfig implements FileSys
     protected boolean mbJournalAutoRecoveryEnabled = FileConstants.DefaultJournalAutoRecoveryEnabled;
     protected int mnRemoveAsyncThreshold        = 32;
 
+    @SuppressWarnings("removal")
+    private DeprecatedBucketIdentifiers mAliases = new DeprecatedBucketIdentifiers( List.of() );
+
+    @Override
+    @SuppressWarnings("removal")
+    public DeprecatedBucketIdentifiers getDeprecatedBucketIdentifiers() {
+        return this.mAliases;
+    }
+
+    private ReclaimPolicy mReclaimPolicy = ReclaimPolicy.DEFAULT;
+
+    @Override
+    public ReclaimPolicy getReclaimPolicy() {
+        return this.mReclaimPolicy;
+    }
+
     public KernelFileSystemConfig() {
         super();
     }
 
+    @SuppressWarnings("removal")
     public KernelFileSystemConfig( Map<String, Object> config ) {
         super( config );
         this.mszVersionSignature           = (String) config.getOrDefault("versionSignature", FileConstants.StorageVersionSignature);
@@ -31,6 +52,8 @@ public class KernelFileSystemConfig extends ArchStorageConfig implements FileSys
         this.mPathQueryExpiryTimeHotMil    = ((Number) config.getOrDefault("pathQueryExpiryTimeHotMil", DefaultCacheConstants.PathQueryExpiryTimeHotMil)).longValue();
         this.mbJournalEnabled              = this.booleanValue( config, "journalEnabled", FileConstants.DefaultJournalEnabled );
         this.mbJournalAutoRecoveryEnabled  = this.booleanValue( config, "journalAutoRecoveryEnabled", FileConstants.DefaultJournalAutoRecoveryEnabled );
+        this.mAliases = new DeprecatedBucketIdentifiers( config.getOrDefault( "deprecatedBucketIdentifiers", List.of() ) );
+        this.mReclaimPolicy = new ReclaimPolicy( config.getOrDefault( "reclaim", Map.of() ) );
         this.mnRemoveAsyncThreshold        = this.removeAsyncThreshold( config );
     }
 
@@ -102,7 +125,11 @@ public class KernelFileSystemConfig extends ArchStorageConfig implements FileSys
         if ( value instanceof Boolean ) {
             return (Boolean) value;
         }
-        return Boolean.parseBoolean( String.valueOf( value ) );
+        String flag = String.valueOf( value );
+        if ( !"true".equalsIgnoreCase( flag ) && !"false".equalsIgnoreCase( flag ) ) {
+            throw new IllegalArgumentException( "storage.uofs." + key + " must be true or false." );
+        }
+        return Boolean.parseBoolean( flag );
     }
 
 

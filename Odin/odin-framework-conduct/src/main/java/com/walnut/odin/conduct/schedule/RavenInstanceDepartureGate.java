@@ -241,7 +241,13 @@ public class RavenInstanceDepartureGate implements InstanceDepartureGate {
             if ( StringUtils.isNoneEmpty( szDesignatedProcessor ) ) {
                 launchFeature.withProcessorDesignated( szDesignatedProcessor );
             }
-            launchFeature = this.provideLaunchFeature( params.get( fittedInstance.getGuid() ), launchFeature );
+            try {
+                launchFeature = this.provideLaunchFeature( params.get( fittedInstance.getGuid() ), launchFeature );
+            } catch ( RuntimeException error ) {
+                this.log.error( "Failed to prepare launch for instance {}", fittedInstance.getGuid(), error );
+                this.markInvalidLaunchContext( fittedInstance, "Launch provider failure: " + error.getClass().getSimpleName() );
+                continue;
+            }
             TaskLaunchContext launchContext = TaskLaunchContext.of( instance, launchFeature );
             if ( StringUtils.isNoneEmpty( fittedInstance.getAffinityProcessor() ) ) {
                 launchContext.setAffinityProcessorName( fittedInstance.getAffinityProcessor() );
@@ -382,7 +388,7 @@ public class RavenInstanceDepartureGate implements InstanceDepartureGate {
             return;
         }
 
-        InstanceExec exec = new GenericInstanceExec();
+        InstanceExec exec = GenericInstanceExec.create( this.mCentralizedTaskInstrument.getGuidAllocator() );
         exec.setTaskGuid( instance.getTaskGuid() );
         exec.setInstanceGuid( instance.getGuid() );
         exec.setTaskName( instance.getTaskName() );

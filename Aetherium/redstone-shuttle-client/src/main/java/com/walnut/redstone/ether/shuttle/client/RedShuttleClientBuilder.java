@@ -1,5 +1,7 @@
 package com.walnut.redstone.ether.shuttle.client;
 
+import java.util.Set;
+
 import com.pinecone.framework.system.prototype.Pinenut;
 import com.walnut.redstone.ether.shuttle.client.engine.ObjectStorageEngine;
 import com.walnut.redstone.ether.shuttle.client.engine.minio.MinioObjectStorageEngine;
@@ -10,6 +12,11 @@ public class RedShuttleClientBuilder implements Pinenut {
 
     public static RedShuttleClientBuilder create() {
         return new RedShuttleClientBuilder();
+    }
+
+    public RedShuttleClientBuilder deprecatedBucketIdentifiers( Set<String> identifiers ) {
+        this.config.setDeprecatedBucketIdentifiers( identifiers );
+        return this;
     }
 
     public RedShuttleClientBuilder defaultEndpoint( String szDefaultEndpoint ) {

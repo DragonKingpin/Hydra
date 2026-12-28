@@ -1,0 +1,165 @@
+{
+  "subsystem": {
+    "enableSpringKernel": true,
+    "enableWebService": true
+  },
+
+  "server": {
+    "port": 5082,
+    "servlet": {
+      "context-path": "/"
+    }
+  },
+
+  "spring": {
+    "servlet": {
+      "multipart": {
+        "max-file-size": "4096MB",
+        "max-request-size": "4096MB"
+      }
+    },
+
+    "datasource": {
+      "zerine": {
+        "type": "com.alibaba.druid.pool.DruidDataSource",
+        "driver-class-name": "com.mysql.cj.jdbc.Driver",
+        "url": "jdbc:mysql://b-serverkingpin:33062/zerine?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true&autoReconnect=true",
+        "username": "root",
+        "password": "$IDCWolf19310918",
+
+        "initial-size": 5,
+        "min-idle": 5,
+        "max-active": 50,
+        "max-wait": 60000,
+        "time-between-eviction-runs-millis": 60000,
+        "min-evictable-idle-time-millis": 300000,
+        "validation-query": "SELECT 1",
+        "test-while-idle": true,
+        "test-on-borrow": false,
+        "test-on-return": false,
+        "pool-prepared-statements": true,
+        "max-pool-prepared-statement-per-connection-size": 20
+      },
+
+      "zenium": {
+        "type": "com.alibaba.druid.pool.DruidDataSource",
+        "driver-class-name": "com.mysql.cj.jdbc.Driver",
+        "url": "jdbc:mysql://b-serverkingpin:33062/zenium?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true&autoReconnect=true",
+        "username": "root",
+        "password": "$IDCWolf19310918",
+
+        "initial-size": 5,
+        "min-idle": 5,
+        "max-active": 50,
+        "max-wait": 60000,
+        "time-between-eviction-runs-millis": 60000,
+        "min-evictable-idle-time-millis": 300000,
+        "validation-query": "SELECT 1",
+        "test-while-idle": true,
+        "test-on-borrow": false,
+        "test-on-return": false,
+        "pool-prepared-statements": true,
+        "max-pool-prepared-statement-per-connection-size": 20,
+        "keep-alive": true,
+        "connection-error-retry-attempts": 3,
+        "break-after-acquire-failure": false,
+
+        "filters": "stat,slf4j"
+      },
+
+      "hydranium": {
+        "type": "com.alibaba.druid.pool.DruidDataSource",
+        "driver-class-name": "com.mysql.cj.jdbc.Driver",
+        "url": "jdbc:mysql://b-serverkingpin:33062/hydranium?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true&autoReconnect=true",
+        "username": "root",
+        "password": "$IDCWolf19310918",
+
+        "initial-size": 5,
+        "min-idle": 5,
+        "max-active": 50,
+        "max-wait": 60000,
+        "time-between-eviction-runs-millis": 60000,
+        "min-evictable-idle-time-millis": 300000,
+        "validation-query": "SELECT 1",
+        "test-while-idle": true,
+        "test-on-borrow": false,
+        "test-on-return": false,
+        "pool-prepared-statements": true,
+        "max-pool-prepared-statement-per-connection-size": 20,
+        "keep-alive": true,
+        "connection-error-retry-attempts": 3,
+        "break-after-acquire-failure": false
+      },
+
+      "shadow": {
+        "type": "com.alibaba.druid.pool.DruidDataSource",
+        "driver-class-name": "com.mysql.cj.jdbc.Driver",
+        "url": "jdbc:mysql://b-serverkingpin:33062/shadow?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true&autoReconnect=true",
+        "username": "root",
+        "password": "$IDCWolf19310918",
+
+        "initial-size": 5,
+        "min-idle": 5,
+        "max-active": 50,
+        "max-wait": 60000,
+        "time-between-eviction-runs-millis": 60000,
+        "min-evictable-idle-time-millis": 300000,
+        "validation-query": "SELECT 1",
+        "test-while-idle": true,
+        "test-on-borrow": false,
+        "test-on-return": false,
+        "pool-prepared-statements": true,
+        "max-pool-prepared-statement-per-connection-size": 20,
+        "keep-alive": true,
+        "connection-error-retry-attempts": 3,
+        "break-after-acquire-failure": false
+      }
+    },
+    "mybatis":{
+      "mapper-locations": "classpath:mapper/*.xml",
+      "configuration": {
+        "map-underscore-to-camel-case": true,
+        "cache-enabled": false,
+        "jdbc-type-for-null": "NULL",
+        "log-impl": "org.apache.ibatis.logging.slf4j.Slf4jImpl"
+      }
+    },
+
+
+    "redis": {
+      "host": "localhost",
+      "port": 6379,
+      "password": "Genius123",
+      "lettuce": {
+        "pool": {
+          "max-active": 8,
+          "max-idle": 8,
+          "min-idle": 0,
+          "max-wait": 100,
+          "time-between-eviction-runs": "10s"
+        }
+      }
+    },
+    "rabbitmq": {
+      "host": "node1.nutgit.com", // 主机名
+      "port": 13394, // 端口
+      "virtual-host": "/wolf", // 虚拟主机
+      "username": "test", // 用户名
+      "password": "test" // 密码
+    },
+    "sparta": {
+      "datasource": "mysql"
+    }
+  },
+
+  "logging": {
+    "level": {
+      "org.apache.ibatis": "DEBUG",
+      "org.apache.ibatis.logging.jdbc": "INFO",
+      "org.apache.ibatis.transaction": "INFO",
+      "java.sql": "DEBUG",
+      "com.zeus": "DEBUG",
+      "druid.sql.Statement": "DEBUG"
+    }
+  }
+}

@@ -3,7 +3,6 @@ package com.pinecone.hydra.storage.volume.object;
 import com.pinecone.framework.util.id.GUID;
 import com.pinecone.hydra.storage.volume.VolumeConfig;
 import com.pinecone.hydra.storage.volume.KernelVolumeConfig;
-import com.pinecone.hydra.storage.volume.block.SimpleVolume;
 import com.pinecone.hydra.storage.volume.core.ArchVolume;
 import com.pinecone.hydra.storage.volume.core.VolumeExtent;
 import com.pinecone.hydra.storage.volume.core.VolumeMappingMode;
@@ -72,7 +71,14 @@ public class TitanObjectSimpleVolume extends ArchVolume implements ObjectSimpleV
         if ( this.getObjectRoot() == null || this.getObjectRoot().isBlank() ) {
             throw new IOException( "Object simple volume has no object root: " + this.getGuid() );
         }
-        return Paths.get( this.getObjectRoot() ).resolve( objectKey );
+        this.mBackingExtent.getPhysicalAccessor().verifyMedium();
+        Path root = Paths.get( this.getObjectRoot() ).normalize();
+        Path data = root.resolve( this.mConfig.getTitanHomeDirectory() ).resolve( this.mConfig.getObjectDataDirectory() );
+        Path object = root.resolve( objectKey ).normalize();
+        if ( !data.startsWith( root ) || !object.startsWith( data ) || data.equals( object ) ) {
+            throw new IOException( "Invalid private object path." );
+        }
+        return object;
     }
 
     @Override
@@ -80,6 +86,7 @@ public class TitanObjectSimpleVolume extends ArchVolume implements ObjectSimpleV
         Path objectPath = this.resolveObjectPath( objectKey ).normalize();
         Files.deleteIfExists( objectPath );
         this.deleteEmptyObjectParents( objectPath.getParent() );
+        this.mBackingExtent.getPhysicalAccessor().verifyMedium();
     }
 
     @Override
@@ -113,7 +120,7 @@ public class TitanObjectSimpleVolume extends ArchVolume implements ObjectSimpleV
     }
 
     protected void deleteEmptyObjectParents( Path parent ) throws IOException {
-        Path root = Paths.get( this.getObjectRoot() ).normalize();
+        Path root = Paths.get( this.getObjectRoot() ).resolve( this.mConfig.getTitanHomeDirectory() ).normalize();
         Path current = parent == null ? null : parent.normalize();
         while ( current != null && current.startsWith( root ) && !current.equals( root ) ) {
             try {

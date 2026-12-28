@@ -9,6 +9,9 @@ public interface InstanceExec extends Pinenut {
     long getId();
     void setId(long id);
 
+    GUID getGuid();
+    void setGuid( GUID guid );
+
     GUID getTaskGuid();
     void setTaskGuid(GUID taskGuid);
 

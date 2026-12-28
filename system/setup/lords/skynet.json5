@@ -1,5 +1,80 @@
 {
   "Name"     : "KernelSkynetLord",
   "MainClass": "com.acorn.skynet.Skynet",
-  "LifecycleWithPrimarySystem" : true
+  "LifecycleWithPrimarySystem" : false,
+
+  "metaDependent": {
+    "deviceInstrument"      : "MySQLKingHydranium",
+    "deviceControlRPCDriver": "WolfNet",
+    "processManager"        : "__SystemTaskManager__",
+  },
+
+  "deviceControl": {
+    "enableDeviceRegiment": true,
+    "enableDeviceRPC"     : true,
+    "primaryTransport"    : "grpc",
+
+    "detachedObservation": {
+      "enable"                     : true,
+      "graceMillis"                : 30000,
+      "sweepMillis"                : 3000,
+      "expireAsyncThreads"         : 2,
+      "missingAfterReconnectPolicy": "Offline",
+    },
+
+    "transports": [
+      {
+        "type"                        : "grpc",
+        "enable"                      : true,
+        "name"                        : "SkynetGrpcDeviceControlServer",
+        "host"                        : "0.0.0.0",
+        "port"                        : 5887,
+        "insecure"                    : true,
+        "handshakeTimeoutMillis"      : 0,
+        "keepAliveTimeSec"            : 20,
+        "keepAliveTimeoutSec"         : 10,
+        "maximumConnections"          : 2147483647,
+        "maxInboundMessageSize"       : 4194304,
+        "maxInboundMetadataSize"      : 8192,
+        "permitKeepAliveTimeSec"      : 15,
+        "permitKeepAliveWithoutCalls" : true,
+      },
+      {
+        "type"   : "husky",
+        "enable" : true,
+        "driver" : "WolfNet",
+        "grade"  : "fallback",
+      },
+    ],
+  },
+
+  "kernelConfig": {
+    "defaultDeviceRootPath": "/device",
+  },
+
+  "device": {
+    "identity": {
+      "strictElementTyping": true,
+      "allowRuntimeMeta"  : false,
+      "allowUnknownElement": false,
+    },
+
+    "profile": {
+      "defaultDeploymentProfile": "GENERAL_NODE",
+      "defaultTopologyRole"     : "STANDALONE",
+    }
+  },
+
+
+  "deployment": {
+    "provider": {
+      "praetor": {
+        "baseUrl": "http://127.0.0.1:5082",
+        "sessionQueryPath": "/api/praetorian/shell/sessions",
+        "sessionCountPath": "/api/praetorian/shell/sessions/count",
+        "connectTimeoutMillis": 3000,
+        "readTimeoutMillis": 10000,
+      },
+    },
+  }
 }

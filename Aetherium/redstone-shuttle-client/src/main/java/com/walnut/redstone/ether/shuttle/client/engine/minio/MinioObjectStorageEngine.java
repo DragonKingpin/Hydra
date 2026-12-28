@@ -16,6 +16,7 @@ import com.walnut.redstone.ether.red.RedHeaders;
 import com.walnut.redstone.ether.red.RedSchemes;
 import com.walnut.redstone.ether.resource.ResourceType;
 import com.walnut.redstone.ether.shuttle.client.RedShuttleClientConfig;
+import com.walnut.redstone.ether.shuttle.client.object.RedDeleteOptions;
 import com.walnut.redstone.ether.shuttle.client.engine.ObjectStorageEngine;
 import com.walnut.redstone.ether.shuttle.client.error.RedShuttleEngineException;
 import com.walnut.redstone.ether.shuttle.client.object.RedBucketRef;
@@ -50,6 +51,7 @@ public class MinioObjectStorageEngine implements ObjectStorageEngine {
     public RedObjectStream getObject( RedObjectRef ref, RedObjectGetOptions options ) {
         try {
             GetObjectArgs.Builder builder = GetObjectArgs.builder()
+                    .skipValidation( this.isDeprecatedBucket( ref.getBucket() ) )
                     .bucket( ref.getBucket() )
                     .object( ref.getKey() );
             ObjectRange range = options == null ? null : options.getRange();
@@ -80,6 +82,7 @@ public class MinioObjectStorageEngine implements ObjectStorageEngine {
         try {
             StatObjectResponse response = this.client( ref.getEndpoint() ).statObject(
                     StatObjectArgs.builder()
+                            .skipValidation( this.isDeprecatedBucket( ref.getBucket() ) )
                             .bucket( ref.getBucket() )
                             .object( ref.getKey() )
                             .build()
@@ -100,6 +103,7 @@ public class MinioObjectStorageEngine implements ObjectStorageEngine {
     ) {
         try {
             PutObjectArgs.Builder builder = PutObjectArgs.builder()
+                    .skipValidation( this.isDeprecatedBucket( ref.getBucket() ) )
                     .bucket( ref.getBucket() )
                     .object( ref.getKey() )
                     .stream( inputStream, nSize, this.config.getPartSize() );
@@ -123,13 +127,21 @@ public class MinioObjectStorageEngine implements ObjectStorageEngine {
 
     @Override
     public void deleteObject( RedObjectRef ref ) {
+        this.deleteObject( ref, RedDeleteOptions.KEEP );
+    }
+
+    @Override
+    public void deleteObject( RedObjectRef ref, RedDeleteOptions options ) {
         try {
-            this.client( ref.getEndpoint() ).removeObject(
-                    RemoveObjectArgs.builder()
-                            .bucket( ref.getBucket() )
-                            .object( ref.getKey() )
-                            .build()
-            );
+            RemoveObjectArgs.Builder builder = RemoveObjectArgs.builder()
+                    .skipValidation( this.isDeprecatedBucket( ref.getBucket() ) )
+                    .bucket( ref.getBucket() )
+                    .object( ref.getKey() );
+            if ( options != RedDeleteOptions.S3_DEFAULT ) {
+                builder.extraHeaders( java.util.Map.of( RedHeaders.PruneEmptyParents,
+                        Boolean.toString( options == RedDeleteOptions.PRUNE_EMPTY ) ) );
+            }
+            this.client( ref.getEndpoint() ).removeObject( builder.build() );
         }
         catch ( Exception ex ) {
             throw new RedShuttleEngineException( "Failed to delete red object: " + ref.getBucket() + "/" + ref.getKey(), ex );
@@ -142,6 +154,7 @@ public class MinioObjectStorageEngine implements ObjectStorageEngine {
             RedObjectListOptions safeOptions = options == null ? RedObjectListOptions.empty() : options;
             Iterable<Result<Item>> results = this.client( bucketRef.getEndpoint() ).listObjects(
                     ListObjectsArgs.builder()
+                            .skipValidation( this.isDeprecatedBucket( bucketRef.getBucket() ) )
                             .bucket( bucketRef.getBucket() )
                             .prefix( safeOptions.getPrefix() == null ? bucketRef.getPrefix() : safeOptions.getPrefix() )
                             .recursive( safeOptions.isRecursive() )
@@ -160,6 +173,12 @@ public class MinioObjectStorageEngine implements ObjectStorageEngine {
         catch ( Exception ex ) {
             throw new RedShuttleEngineException( "Failed to list red objects: " + bucketRef.getBucket(), ex );
         }
+    }
+
+    // Keep only the two retired addresses routable during the Titan identifier cutover.
+    @Deprecated(forRemoval = true)
+    private boolean isDeprecatedBucket( String name ) {
+        return name != null && this.config.getDeprecatedBucketIdentifiers().contains( name );
     }
 
     protected MinioClient client( String szEndpoint ) {

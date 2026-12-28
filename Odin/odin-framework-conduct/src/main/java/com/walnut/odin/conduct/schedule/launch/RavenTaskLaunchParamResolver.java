@@ -60,6 +60,7 @@ public class RavenTaskLaunchParamResolver {
                 throw new IllegalStateException( "Debug identity does not match the launch batch." );
             }
             param.setInstantiationScenario( TaskInstantiationScenario.DEBUG );
+            param.setRenderTime( (String) record.get( "renderTime" ) );
             param.setDebugSource( (String) record.get( "sourceRef" ) );
             param.setResultProvider( (String) record.get( "resultProvider" ) );
         }

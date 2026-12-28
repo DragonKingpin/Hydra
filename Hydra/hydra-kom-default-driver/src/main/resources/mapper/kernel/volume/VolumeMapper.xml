@@ -59,7 +59,7 @@
             object_root = #{objectRoot},
             version = #{version},
             ext_config = #{extConfig}
-        WHERE guid = #{guid}
+        WHERE guid = #{guid} AND status != 'DELETED'
     </update>
 
     <select id="get" resultMap="VolumeRecordMap">
@@ -120,4 +120,42 @@
     <delete id="remove">
         DELETE FROM hydra_volume WHERE guid = #{guid}
     </delete>
+
+    <select id="lockVolume" resultType="string">
+        SELECT status FROM hydra_volume WHERE guid = #{guid} FOR UPDATE
+    </select>
+
+    <select id="lockPhysical" resultType="string">
+        SELECT status FROM hydra_volume_physical WHERE guid = #{guid} FOR UPDATE
+    </select>
+
+    <update id="retireVolume">
+        UPDATE hydra_volume SET status = 'DELETED'
+        WHERE guid = #{guid} AND status != 'DELETED'
+          AND NOT EXISTS (SELECT 1 FROM hydra_uofs_bucket WHERE volume_guid = #{guid} AND bucket_status != 'DELETED')
+          AND NOT EXISTS (SELECT 1 FROM hydra_volume_extent WHERE child_guid = #{guid} AND status != 'DELETED')
+          AND NOT EXISTS (SELECT 1 FROM hydra_volume_mount WHERE volume_guid = #{guid} AND status != 'DELETED')
+          AND NOT EXISTS (SELECT 1 FROM hydra_uofs_fat_chunk_location WHERE volume_guid = #{guid})
+          AND NOT EXISTS (SELECT 1 FROM hydra_volume_capacity_reservation WHERE volume_guid = #{guid})
+    </update>
+
+    <update id="retirePhysical">
+        UPDATE hydra_volume_physical SET status = 'DELETED'
+        WHERE guid = #{guid} AND status != 'DELETED'
+          AND NOT EXISTS (SELECT 1 FROM hydra_volume_extent WHERE physical_guid = #{guid} AND status != 'DELETED')
+    </update>
+
+    <update id="retireSupportTrait">
+        UPDATE hydra_volume_physical_support_trait SET status = 'DELETED' WHERE physical_guid = #{guid}
+    </update>
+
+    <update id="abortPendingFreeIntents">
+        UPDATE hydra_volume_free_intent SET status = 'ABORTED', message = 'Logical volume retired.'
+        WHERE volume_guid = #{guid} AND status = 'PENDING'
+    </update>
+
+    <insert id="recordRetirement">
+        INSERT INTO hydra_volume_event (guid, volume_guid, physical_guid, event_type, event_status, event_payload)
+        VALUES (UUID(), #{volume}, #{physical}, #{type}, 'SUCCESS', JSON_OBJECT('guid', COALESCE(#{volume}, #{physical})))
+    </insert>
 </mapper>

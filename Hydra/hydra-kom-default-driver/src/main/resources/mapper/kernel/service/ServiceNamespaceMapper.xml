@@ -82,7 +82,7 @@
             `guid`
         FROM `hydra_service_namespace_node`
         WHERE `name` = #{name}
-        AND `guid` != #{guid}
+        AND `guid` = #{guid}
     </select>
 
 </mapper>

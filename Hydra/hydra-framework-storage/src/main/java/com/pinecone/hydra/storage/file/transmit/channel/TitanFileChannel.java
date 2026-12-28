@@ -1,5 +1,6 @@
 package com.pinecone.hydra.storage.file.transmit.channel;
 
+import com.pinecone.hydra.storage.file.reclaim.FileReclaimer;
 import com.pinecone.hydra.storage.file.KOMFileSystem;
 import com.pinecone.hydra.storage.file.entity.FileNode;
 import com.pinecone.hydra.storage.file.fat.io.FatFileStore;
@@ -27,6 +28,7 @@ public class TitanFileChannel implements InternalUFileChannel {
             UFileOpenOption openOption,
             FatFileStore fatFileStore
     ) {
+        FileReclaimer.pin( fileNode.getGuid() );
         this.mFileSystem   = fileSystem;
         this.mFileNode     = fileNode;
         this.mOpenOption   = openOption;
@@ -206,11 +208,19 @@ public class TitanFileChannel implements InternalUFileChannel {
     }
 
     @Override
-    public void close() throws IOException {
-        if ( !this.mClosed && this.mDirty && !this.mCommitted && !this.mAborted ) {
-            this.commit();
+    public synchronized void close() throws IOException {
+        if ( this.mClosed ) {
+            return;
         }
-        this.mClosed = true;
+        try {
+            if ( this.mDirty && !this.mCommitted && !this.mAborted ) {
+                this.commit();
+            }
+        }
+        finally {
+            this.mClosed = true;
+            FileReclaimer.unpin( this.mFileNode.getGuid() );
+        }
     }
 
     protected void assertOpen() {
@@ -234,7 +244,15 @@ public class TitanFileChannel implements InternalUFileChannel {
     }
 
     protected void assertSequentialWrite() {
-        if ( this.mPosition != this.mFileNode.getDefinitionSize() ) {
+        // The first overwrite replaces the old contents; subsequent writes append to the new extent.
+        long expected;
+        if ( this.mOpenOption == UFileOpenOption.CREATE_OVERWRITE && !this.mWritten ) {
+            expected = 0L;
+        }
+        else {
+            expected = this.mFileNode.getDefinitionSize();
+        }
+        if ( this.mPosition != expected ) {
             throw new UnsupportedOperationException( "Random write is not supported by UOFS channel" );
         }
     }

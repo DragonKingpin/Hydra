@@ -133,6 +133,6 @@ public class GenericBucket implements Bucket {
     }
 
     protected static String defaultBucketIdentifier( String userIdentifier, String bucketName ) {
-        return String.valueOf( userIdentifier ) + "_" + String.valueOf( bucketName );
+        return BucketIdentifiers.generate( userIdentifier, bucketName );
     }
 }

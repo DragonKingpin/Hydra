@@ -10,6 +10,12 @@ import java.util.List;
 public interface BucketManipulator extends Pinenut {
     void insert( Bucket bucket );
 
+    String lockBindableVolume( GUID volumeGuid );
+
+    int recreate( GUID previousGuid, Bucket bucket );
+
+    List<GenericBucket> listReady( int limit );
+
     void update( Bucket bucket );
 
     void updateVolume( GUID guid, GUID volumeGuid );

@@ -8,7 +8,10 @@ import com.pinecone.framework.system.executum.Processum;
 import com.pinecone.framework.util.StringUtils;
 import com.pinecone.hydra.proc.ProcessManager;
 import com.pinecone.hydra.proc.UniformProcessManager;
-import com.pinecone.hydra.uma.DuplexAppointClient;
+import com.walnut.odin.conduct.port.ProcessorLifecyclePort;
+import com.walnut.odin.conduct.transport.husky.HuskyProcessorLifecyclePort;
+import com.walnut.odin.proc.client.RemoteProcessClientStateSynchronizedHandler;
+import com.walnut.odin.proc.client.transport.RemoteProcessClientTransport;
 import com.pinecone.hydra.umc.wolf.client.UlfClient;
 import com.walnut.odin.conduct.entity.RegimentJoinRequest;
 import com.walnut.odin.conduct.entity.RegimentJoinResponse;
@@ -34,9 +37,9 @@ public class RavenCollectiveTaskLegionary implements CollectiveTaskLegionary {
     protected Map<String, String>              mProcessorRegisterMetadata;
     protected RemoteProcessManagerClient       mRemoteProcessManagerClient;
     protected ProcessManager                   mLocalProcessManager;
-    protected ProcessorLifecycleIface          mProcessLifecycleIface;
+    protected ProcessorLifecyclePort            mProcessorLifecyclePort;
 
-    protected RavenRemoteProcessManagerClient.ControlStateSynchronizedHandler mControlStateSynchronizedHandler;
+    protected RemoteProcessClientStateSynchronizedHandler mControlStateSynchronizedHandler;
 
     protected ReentrantLock                   mRegimentRejoinLock;
     protected Condition                       mRegimentRejoinCondition;
@@ -59,7 +62,22 @@ public class RavenCollectiveTaskLegionary implements CollectiveTaskLegionary {
     }
 
     public RavenCollectiveTaskLegionary( String szNodeName, ProcessManager processManager, RemoteProcessManagerClient pmClient ) {
+        this( szNodeName, processManager, pmClient, new HuskyProcessorLifecyclePort( pmClient::duplexAppointClient ) );
+    }
+
+    public RavenCollectiveTaskLegionary(
+            String szNodeName, ProcessManager processManager, RemoteProcessManagerClient pmClient, ProcessorLifecyclePort lifecycle
+    ) {
         this( processManager, pmClient, szNodeName );
+        this.mProcessorLifecyclePort = lifecycle;
+    }
+
+    public RavenCollectiveTaskLegionary(
+            String szNodeName, Processum superiorProcess, RemoteProcessClientTransport transport, ProcessorLifecyclePort lifecycle
+    ) {
+        this( new UniformProcessManager( superiorProcess, null, ( szNodeName + "-process-manager" ).toLowerCase(), "", null ), null, szNodeName );
+        this.mRemoteProcessManagerClient = new RavenRemoteProcessManagerClient( this.mLocalProcessManager, transport );
+        this.mProcessorLifecyclePort = lifecycle;
     }
 
     public RavenCollectiveTaskLegionary( String szNodeName, Processum superiorProcess, UlfClient rpcClient ) {
@@ -72,6 +90,7 @@ public class RavenCollectiveTaskLegionary implements CollectiveTaskLegionary {
         );
 
         this.mRemoteProcessManagerClient = new RavenRemoteProcessManagerClient( this.mLocalProcessManager, rpcClient );
+        this.mProcessorLifecyclePort = new HuskyProcessorLifecyclePort( this.mRemoteProcessManagerClient::duplexAppointClient );
     }
 
 
@@ -107,31 +126,14 @@ public class RavenCollectiveTaskLegionary implements CollectiveTaskLegionary {
     public void startService () throws RemoteProcessServiceRPCException {
         this.mRemoteProcessManagerClient.startService();
 
-        DuplexAppointClient duplexAppointClient = this.mRemoteProcessManagerClient.duplexAppointClient();
-        duplexAppointClient.compile( ProcessorLifecycleIface.class,false );
-        this.mProcessLifecycleIface = duplexAppointClient.getIface( ProcessorLifecycleIface.class );
-        this.registerControlStateSynchronizedHandler();
-    }
-
-    protected void registerControlStateSynchronizedHandler() {
-        if ( this.mControlStateSynchronizedHandler != null ) {
-            return;
+        if ( this.mControlStateSynchronizedHandler == null ) {
+            this.mControlStateSynchronizedHandler = this::requestRejoinRegiment;
+            this.mRemoteProcessManagerClient.registerControlStateSynchronizedHandler( this.mControlStateSynchronizedHandler );
         }
-        if ( !( this.mRemoteProcessManagerClient instanceof RavenRemoteProcessManagerClient ) ) {
-            return;
-        }
-
-        this.mControlStateSynchronizedHandler = new RavenRemoteProcessManagerClient.ControlStateSynchronizedHandler() {
-            @Override
-            public void afterControlStateSynchronized( String szReason ) {
-                RavenCollectiveTaskLegionary.this.requestRejoinRegiment( szReason );
-            }
-        };
-        ( (RavenRemoteProcessManagerClient)this.mRemoteProcessManagerClient ).registerControlStateSynchronizedHandler( this.mControlStateSynchronizedHandler );
     }
 
     protected void requestRejoinRegiment( String szReason ) {
-        if ( this.mProcessLifecycleIface == null ) {
+        if ( this.mProcessorLifecyclePort == null ) {
             return;
         }
 
@@ -305,14 +307,14 @@ public class RavenCollectiveTaskLegionary implements CollectiveTaskLegionary {
     }
 
     @Override
-    public RegimentJoinResponse joinRegiment() throws RegimentException {
+    public synchronized RegimentJoinResponse joinRegiment() throws RegimentException {
         RegimentJoinRequest request = new RegimentJoinRequest();
         request.setClientId( this.mRemoteProcessManagerClient.getClientId() );
         request.setNodeName( this.mszNodeName );
         request.setMetadata( this.mProcessorRegisterMetadata );
-        RegimentJoinResponse response = this.mProcessLifecycleIface.joinRegiment( request );
+        RegimentJoinResponse response = this.mProcessorLifecyclePort.joinRegiment( request );
         if ( response == null ) {
-            throw new RegimentException( "ProcessorLifecycleIface.joinRegiment returned null; controller may not be registered or iface may not be compiled." );
+            throw new RegimentException( "Processor registration returned no response." );
         }
         else if ( StringUtils.isNoneEmpty( response.getErrorMsg() ) ) {
             throw new RegimentException( response.getErrorMsg() );

@@ -9,6 +9,21 @@ public class S3ListBucketResult implements Pinenut {
     protected String bucketName;
     protected String prefix;
     protected String marker;
+    private String nextMarker;
+    private final List<String> commonPrefixes = new ArrayList<>();
+
+    public List<String> getCommonPrefixes() {
+        return this.commonPrefixes;
+    }
+
+    public String getNextMarker() {
+        return this.nextMarker;
+    }
+
+    public void setNextMarker( String value ) {
+        this.nextMarker = value;
+    }
+
     protected String delimiter;
     protected String encodingType;
     protected int maxKeys;

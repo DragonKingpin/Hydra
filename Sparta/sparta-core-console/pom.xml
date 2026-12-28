@@ -210,5 +210,11 @@
             <version>2.5.1</version>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <groupId>com.walnut.odin</groupId>
+            <artifactId>odin-runtime-client-grpc-control</artifactId>
+            <version>2.5.1</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 </project>

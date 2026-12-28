@@ -5,6 +5,7 @@
 
     <resultMap id="InstanceExecMap" type="com.walnut.odin.conduct.entity.GenericInstanceExec">
         <result column="id"                     property="id"/>
+        <result column="guid"                   property="guid"/>
         <result column="task_guid"              property="taskGuid"/>
         <result column="instance_guid"          property="instanceGuid"/>
         <result column="task_name"              property="taskName"/>
@@ -54,6 +55,7 @@
 
     <insert id="insert" parameterType="com.walnut.odin.conduct.entity.GenericInstanceExec" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO odin_task_instance_exec (
+            guid,
             task_guid,
             instance_guid,
             task_name,
@@ -73,6 +75,7 @@
             run_time,
             finish_time
         ) VALUES (
+                     #{guid},
                      #{taskGuid},
                      #{instanceGuid},
                      #{taskName},
@@ -94,9 +97,10 @@
                  )
     </insert>
 
-    <select id="queryByInstanceGuid" resultMap="InstanceExecMap">
+    <sql id="InstanceExecSelect">
         SELECT
             id,
+            guid,
             task_guid,
             instance_guid,
             task_name,
@@ -116,6 +120,15 @@
             run_time,
             finish_time
         FROM odin_task_instance_exec
+    </sql>
+
+    <select id="queryByGuid" resultMap="InstanceExecMap">
+        <include refid="InstanceExecSelect"/>
+        WHERE guid = #{guid}
+    </select>
+
+    <select id="queryByInstanceGuid" resultMap="InstanceExecMap">
+        <include refid="InstanceExecSelect"/>
         WHERE instance_guid = #{instanceGuid}
         ORDER BY sequence_cnt DESC, current_retry_number DESC, id DESC
         LIMIT 1
@@ -124,6 +137,7 @@
     <select id="fetchByInstanceGuid" resultMap="InstanceExecMap">
         SELECT
             id,
+            guid,
             task_guid,
             instance_guid,
             task_name,
@@ -150,6 +164,7 @@
     <select id="fetchByTaskGuids" resultMap="InstanceExecMap">
         SELECT
             id,
+            guid,
             task_guid,
             instance_guid,
             task_name,
@@ -179,6 +194,7 @@
     <select id="fetchActiveByTaskGuids" resultMap="InstanceExecMap">
         SELECT
             id,
+            guid,
             task_guid,
             instance_guid,
             task_name,
@@ -212,6 +228,7 @@
     <select id="queryByInstanceGuidAndRetry" resultMap="InstanceExecMap">
         SELECT
             id,
+            guid,
             task_guid,
             instance_guid,
             task_name,
@@ -240,6 +257,7 @@
     <select id="fetchTerminalExecsMissingLoggerAudit" resultMap="InstanceExecMap">
         SELECT
             exec.id,
+            exec.guid,
             exec.task_guid,
             exec.instance_guid,
             exec.task_name,
@@ -430,7 +448,7 @@
     </update>
 
     <select id="lockAttempt" resultMap="InstanceExecMap">
-        SELECT id, instance_guid, sequence_cnt, current_retry_number, process_guid, executed_processor, exec_state
+        SELECT id, guid, instance_guid, sequence_cnt, current_retry_number, process_guid, executed_processor, exec_state
         FROM odin_task_instance_exec
         WHERE instance_guid = #{instanceGuid}
           AND sequence_cnt = #{sequenceCnt}

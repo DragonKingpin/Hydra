@@ -26,7 +26,13 @@ public class TitanJournalInstrument implements JournalInstrument {
 
     @Override
     public Journal begin( JournalType type, GUID fileGuid, String path ) {
+        return this.begin( type, fileGuid, path, null );
+    }
+
+    @Override
+    public Journal begin( JournalType type, GUID fileGuid, String path, String before ) {
         GenericJournal journal = new GenericJournal();
+        journal.setExtConfig( before );
         journal.setGuid( this.mGuidAllocator.nextGUID() );
         journal.setJournalType( type );
         journal.setJournalStatus( JournalStatus.PREPARED );
@@ -96,7 +102,6 @@ public class TitanJournalInstrument implements JournalInstrument {
         journals.addAll( this.mJournalManipulator.listByStatus( JournalStatus.PREPARED ) );
         journals.addAll( this.mJournalManipulator.listByStatus( JournalStatus.WRITING ) );
         journals.addAll( this.mJournalManipulator.listByStatus( JournalStatus.COMMITTING ) );
-        journals.addAll( this.mJournalManipulator.listByStatus( JournalStatus.FAILED ) );
         return journals;
     }
 }
